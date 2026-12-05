@@ -1,5 +1,5 @@
 # Stage 1: Build static React 19 + TypeScript + Vite SPA (base: './')
-FROM node:22-alpine AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-builder
 
 WORKDIR /build/frontend
 COPY frontend/package*.json ./
@@ -12,7 +12,7 @@ FROM ghcr.io/home-assistant/base:3.24
 
 ARG BUILD_ARCH
 ARG TARGETARCH
-ARG BUILD_VERSION="1.0.0"
+ARG BUILD_VERSION="1.0.1"
 
 LABEL \
     io.hass.name="ShareHouse" \

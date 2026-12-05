@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+
+- Build multi-arch `frontend-builder` stage natively on `$BUILDPLATFORM` to eliminate QEMU `linux/arm64` emulation hangs during container builds.
+
 ## 1.0.0
 
 - Initial release of the ShareHouse Home Assistant App.
