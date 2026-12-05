@@ -6,11 +6,11 @@ import contextlib
 import hashlib
 import json
 import sqlite3
+import sys
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-import pikepdf
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -83,6 +83,12 @@ from sharehouse.security.rbac import CallerIdentity
 from sharehouse.security.vault import SecretVault, VaultLockedError, VaultNotFoundError
 
 router = APIRouter(tags=["Banking"])
+
+
+def _is_pikepdf_error(exc: BaseException) -> bool:
+    mod = sys.modules.get("pikepdf")
+    return mod is not None and isinstance(exc, mod.PdfError)
+
 
 AccountMode = Literal["MIXED_PERSONAL", "DEDICATED_HOUSE"]
 CsvBankPreset = Literal[
@@ -1084,8 +1090,12 @@ async def import_bank_statement(
                 file_sha256=hashlib.sha256(content).hexdigest(),
                 currency=currency,
             )
-    except (ValueError, pikepdf.PdfError) as exc:
+    except ValueError as exc:
         raise ApiError(422, "statement_parse_error", str(exc)) from exc
+    except Exception as exc:
+        if _is_pikepdf_error(exc):
+            raise ApiError(422, "statement_parse_error", str(exc)) from exc
+        raise
 
     total_rows = len(events)
     if dry_run:

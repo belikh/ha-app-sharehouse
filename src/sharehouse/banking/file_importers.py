@@ -16,10 +16,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import pdfplumber
-import pikepdf
-import pypdfium2 as pdfium  # noqa: F401 - Apache-2.0 rasterization capability check
-
 from sharehouse.banking.base import AdapterCapability, AdapterTier, TransactionSource
 from sharehouse.banking.dedup import compute_api_dedup_hash, compute_file_dedup_hashes
 
@@ -580,6 +576,9 @@ def parse_pdf_statement_bytes(
     If opening & closing balances mismatch `opening + credits - debits == closing`,
     degrades entire batch to trust_level='unverified_quarantine' and visibility_scope='PRIVATE_QUARANTINE'.
     """
+    import pdfplumber
+    import pikepdf
+
     sha = hashlib.sha256(content).hexdigest()
     pdf_stream = io.BytesIO(content)
 

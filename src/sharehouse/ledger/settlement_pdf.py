@@ -10,12 +10,6 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-
 from sharehouse.ledger.coa import (
     ACCT_HOUSE_KITTY_CASH,
     ACCT_HOUSE_KITTY_RESERVE,
@@ -366,6 +360,12 @@ def render_settlement_html(settlement_data: dict[str, Any]) -> str:
 
 
 def _build_settlement_pdf_sync(settlement_data: dict[str, Any]) -> bytes:
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf,
@@ -480,6 +480,12 @@ def _build_settlement_pdf_sync(settlement_data: dict[str, Any]) -> bytes:
 
 
 def _build_maintenance_pdf_sync(ticket_data: dict[str, Any]) -> bytes:
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, title="ShareHouse Maintenance Escalation Packet")
     styles = getSampleStyleSheet()
@@ -520,6 +526,11 @@ def _build_maintenance_pdf_sync(ticket_data: dict[str, Any]) -> bytes:
 
 
 def _build_onboarding_pdf_sync(pack_data: dict[str, Any]) -> bytes:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, title="ShareHouse Housemate Onboarding Pack")
     styles = getSampleStyleSheet()

@@ -8,15 +8,14 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from alembic import command
-from alembic.config import Config as AlembicConfig
-from alembic.runtime.migration import MigrationContext
-from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
+
+if TYPE_CHECKING:
+    from alembic.config import Config as AlembicConfig
 
 SCHEMA_SQL_PATH = Path(__file__).resolve().parent / "schema.sql"
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
@@ -210,6 +209,8 @@ class DatabaseManager:
             return False
 
     def build_alembic_config(self) -> AlembicConfig:
+        from alembic.config import Config as AlembicConfig
+
         cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
         cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
         cfg.set_main_option("sqlalchemy.url", self.database_url)
@@ -217,6 +218,10 @@ class DatabaseManager:
 
     def run_migrations(self, backup_dir: Path | None = None) -> None:
         """Bootstrap schema and apply any pending Alembic migrations with pre-migrate snapshot."""
+        from alembic import command
+        from alembic.runtime.migration import MigrationContext
+        from alembic.script import ScriptDirectory
+
         self.bootstrap_schema()
         cfg = self.build_alembic_config()
         script = ScriptDirectory.from_config(cfg)

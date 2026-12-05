@@ -13,9 +13,6 @@ from email.policy import default as email_default_policy
 from html.parser import HTMLParser
 from typing import Any
 
-import pdfplumber
-import pikepdf
-
 from sharehouse.security.vault import SecretVault, VaultLockedError
 
 _NBSP_CHARS = ("\u00a0", "\u202f", "\u2007")
@@ -236,6 +233,8 @@ def unlock_pdf_in_memory(
     candidates: list[str] | None = None,
 ) -> PdfUnlockResult:
     """Unlock encrypted PDF strictly in memory (io.BytesIO); never writes decrypted PDF to disk."""
+    import pikepdf
+
     try:
         with pikepdf.open(io.BytesIO(pdf_bytes)) as pdf:
             was_encrypted = bool(pdf.is_encrypted)
@@ -294,6 +293,8 @@ def extract_pdf_native(
     table_settings: dict[str, Any] | None = None,
 ) -> PdfExtractionResult:
     """Extract layout-preserved text and tables from PDF bytes via pdfplumber (MIT)."""
+    import pdfplumber
+
     pages_text: list[str] = []
     tables: list[list[list[str | None]]] = []
 

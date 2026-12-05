@@ -5,11 +5,11 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
+import sys
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any
 
-import pikepdf
 from fastapi import APIRouter, Depends, File, Form, Header, Query, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -66,6 +66,11 @@ from sharehouse.security.rbac import (
 from sharehouse.security.vault import VaultLockedError
 
 router = APIRouter(tags=["Bills"])
+
+
+def _is_pikepdf_error(exc: BaseException) -> bool:
+    mod = sys.modules.get("pikepdf")
+    return mod is not None and isinstance(exc, mod.PdfError)
 
 
 def _utc_now_iso() -> str:
@@ -524,10 +529,12 @@ async def upload_bill_attachment(
         if "Unsupported file magic type" in msg:
             raise ApiError(415, "unsupported_media_type", msg) from exc
         raise ApiError(422, "unprocessable_bill_upload", msg) from exc
-    except pikepdf.PdfError as exc:
-        raise ApiError(422, "invalid_pdf", f"Invalid or corrupted PDF: {exc}") from exc
     except VaultLockedError as exc:
         raise ApiError(423, "vault_locked", str(exc)) from exc
+    except Exception as exc:
+        if _is_pikepdf_error(exc):
+            raise ApiError(422, "invalid_pdf", f"Invalid or corrupted PDF: {exc}") from exc
+        raise
 
     is_dup = bool(result.get("duplicate", result.get("_duplicate", False)))
     bill_id = result.get("bill_id") or result.get("id")
@@ -983,10 +990,12 @@ async def unlock_bill_pdf(
         raise ApiError(404, "attachment_not_found", str(exc)) from exc
     except ValueError as exc:
         raise ApiError(400, "invalid_pdf_password", str(exc)) from exc
-    except pikepdf.PdfError as exc:
-        raise ApiError(422, "invalid_pdf", f"Invalid or corrupted PDF: {exc}") from exc
     except VaultLockedError as exc:
         raise ApiError(423, "vault_locked", str(exc)) from exc
+    except Exception as exc:
+        if _is_pikepdf_error(exc):
+            raise ApiError(422, "invalid_pdf", f"Invalid or corrupted PDF: {exc}") from exc
+        raise
     if "extracted" in res:
         return res
     return _load_bill_detail(conn, bill_id)
@@ -1007,10 +1016,12 @@ async def ocr_remaining_bill_pages(
         raise ApiError(404, "attachment_not_found", str(exc)) from exc
     except ValueError as exc:
         raise ApiError(409, "pdf_locked_or_invalid", str(exc)) from exc
-    except pikepdf.PdfError as exc:
-        raise ApiError(422, "invalid_pdf", f"Invalid or corrupted PDF: {exc}") from exc
     except VaultLockedError as exc:
         raise ApiError(423, "vault_locked", str(exc)) from exc
+    except Exception as exc:
+        if _is_pikepdf_error(exc):
+            raise ApiError(422, "invalid_pdf", f"Invalid or corrupted PDF: {exc}") from exc
+        raise
     if "extracted" in res:
         return res
     return _load_bill_detail(conn, bill_id)

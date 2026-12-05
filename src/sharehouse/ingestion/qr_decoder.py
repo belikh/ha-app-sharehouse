@@ -8,20 +8,10 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-import pypdfium2
-from PIL import Image
-
-try:
-    from pyzbar import pyzbar
-except (ImportError, OSError):
-    pyzbar = None
-
-try:
-    import zxingcpp  # type: ignore[import-not-found]
-except (ImportError, OSError):
-    zxingcpp = None
+if TYPE_CHECKING:
+    from PIL import Image
 
 _IBAN_RE = re.compile(r"^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$")
 _QRR_RE = re.compile(r"^\d{27}$")
@@ -202,6 +192,11 @@ def parse_payment_qr_payload(payload: str) -> DecodedQrBill | None:
 def decode_qr_strings_from_image(image: Image.Image) -> list[str]:
     """Decode raw QR strings from a PIL Image via pyzbar or zxing-cpp."""
     results: list[str] = []
+    try:
+        from pyzbar import pyzbar
+    except (ImportError, OSError):
+        pyzbar = None
+
     if pyzbar is not None:
         try:
             for item in pyzbar.decode(image):
@@ -210,13 +205,18 @@ def decode_qr_strings_from_image(image: Image.Image) -> list[str]:
                     results.append(raw)
         except Exception:
             pass
-    if not results and zxingcpp is not None:
+    if not results:
         try:
-            for item in zxingcpp.read_barcodes(image):
-                if getattr(item, "text", None):
-                    results.append(str(item.text))
-        except Exception:
-            pass
+            import zxingcpp  # type: ignore[import-not-found]
+        except (ImportError, OSError):
+            zxingcpp = None
+        if zxingcpp is not None:
+            try:
+                for item in zxingcpp.read_barcodes(image):
+                    if getattr(item, "text", None):
+                        results.append(str(item.text))
+            except Exception:
+                pass
     return results
 
 
@@ -230,6 +230,8 @@ def decode_payment_qr_from_bytes(
     """Scan PDF pages (via pypdfium2) or image bytes for valid EPC/Swiss payment QR codes."""
     qr_strings: list[str] = []
     if is_pdf:
+        import pypdfium2
+
         pdf = pypdfium2.PdfDocument(raw_bytes)
         try:
             for idx in range(min(len(pdf), max_pages)):
@@ -242,6 +244,8 @@ def decode_payment_qr_from_bytes(
         finally:
             pdf.close()
     else:
+        from PIL import Image
+
         with Image.open(io.BytesIO(raw_bytes)) as img:
             qr_strings.extend(decode_qr_strings_from_image(img))
 

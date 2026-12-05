@@ -10,8 +10,6 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.responses import JSONResponse
-from reportlab.lib.pagesizes import A4
-from reportlab.pdfgen import canvas
 
 from sharehouse.api.deps import (
     ApiError,
@@ -37,6 +35,9 @@ def _cents_to_decimal_str(cents: int) -> str:
 
 
 def _render_simple_pdf_bytes(title: str, lines: list[str]) -> bytes:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
     _width, height = A4

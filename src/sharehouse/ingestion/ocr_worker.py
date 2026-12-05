@@ -6,13 +6,12 @@ import asyncio
 import io
 import os
 from dataclasses import dataclass
-from typing import Any, Literal
-
-import pypdfium2
-import pytesseract
-from PIL import Image, ImageOps
+from typing import TYPE_CHECKING, Any, Literal
 
 from sharehouse.config import RuntimeOptions
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 DEFAULT_INITIAL_PAGE_CAP = 3
 DEFAULT_OCR_TIMEOUT_SECONDS = 60.0
@@ -30,11 +29,15 @@ class OcrResult:
 
 
 def _preprocess_image_for_ocr(img: Image.Image) -> Image.Image:
+    from PIL import ImageOps
+
     gray = ImageOps.grayscale(img)
     return ImageOps.autocontrast(gray)
 
 
 def _run_tesseract_on_image(img: Image.Image, *, lang: str = "eng") -> tuple[str, float]:
+    import pytesseract
+
     os.environ["OMP_THREAD_LIMIT"] = "1"
     prepared = _preprocess_image_for_ocr(img)
     data: dict[str, Any] = pytesseract.image_to_data(
@@ -122,6 +125,8 @@ def _ocr_sync(
     page_confs: list[float] = []
 
     if is_pdf:
+        import pypdfium2
+
         pdf = pypdfium2.PdfDocument(raw_bytes)
         try:
             total_pages = len(pdf)
@@ -141,6 +146,8 @@ def _ocr_sync(
             pdf.close()
         processed = max(0, end_page - start_page)
     else:
+        from PIL import Image
+
         total_pages = 1
         if start_page == 0:
             with Image.open(io.BytesIO(raw_bytes)) as img:

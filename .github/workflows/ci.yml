@@ -211,7 +211,7 @@ jobs:
           cleanup() {
             docker rm -f sh-smoke >/dev/null 2>&1 || true
             docker network rm sh-smoke-net >/dev/null 2>&1 || true
-            rm -rf "$DATA_DIR" "$CONFIG_DIR" "$SHARE_DIR"
+            sudo rm -rf "$DATA_DIR" "$CONFIG_DIR" "$SHARE_DIR" || rm -rf "$DATA_DIR" "$CONFIG_DIR" "$SHARE_DIR" || true
           }
           trap cleanup EXIT
 

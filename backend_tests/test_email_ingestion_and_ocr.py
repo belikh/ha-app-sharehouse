@@ -10,7 +10,6 @@ import os
 import time
 import uuid
 from email.message import EmailMessage
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -711,7 +710,12 @@ async def test_pdf_unlock_qr_and_serialized_ocr(runtime_bundle: dict[str, Any]) 
     assert opts.effective_ocr_dpi(host_ram_mb=2048) == 200
     assert opts.effective_ocr_engine(host_ram_mb=2048) == "tesseract"
 
-    tess_lang = "eng" if Path("/usr/share/tessdata/eng.traineddata").exists() else "afr"
+    import pytesseract
+
+    available_langs = set(pytesseract.get_languages(config=""))
+    tess_lang = (
+        "eng" if "eng" in available_langs else ("afr" if "afr" in available_langs else "eng")
+    )
     ocr_res = await run_serialized_ocr(
         img_buf.getvalue(),
         is_pdf=False,
