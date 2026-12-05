@@ -66,9 +66,9 @@ def register_services(registry: ServiceRegistry, options: RuntimeOptions) -> Non
                 ).hex()
                 await core_client.announce_discovery(
                     {
-                        "host": "6c1fb5b4-sharehouse",
+                        "host": "d49a5b82-sharehouse",
                         "port": options.core_integration_port,
-                        "base_url": f"http://6c1fb5b4-sharehouse:{options.core_integration_port}",
+                        "base_url": f"http://d49a5b82-sharehouse:{options.core_integration_port}",
                         "bearer_token": token,
                     }
                 )

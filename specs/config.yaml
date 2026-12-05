@@ -10,11 +10,11 @@ description: >-
   Local-first share house management for Home Assistant: automated email bill
   parsing, double-entry expense splitting, Australian banking reconciliation,
   and peer household operations.
-url: "https://github.com/sharehouse-ha/ha-app-sharehouse"
+url: "https://github.com/belikh/ha-app-sharehouse"
 arch:
   - aarch64
   - amd64
-image: "ghcr.io/sharehouse-ha/sharehouse"
+image: "ghcr.io/belikh/sharehouse"
 stage: stable
 homeassistant: "2026.2.0"
 

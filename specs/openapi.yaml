@@ -39,7 +39,7 @@ servers:
       ingressPath:
         default: ""
         description: Validated X-Ingress-Path prefix behind HA Ingress, or empty string on :8098.
-  - url: "http://6c1fb5b4-sharehouse:8097"
+  - url: "http://d49a5b82-sharehouse:8097"
     description: Phase 2 container-internal HACS Companion Integration listener (172.30.32.1 only).
 
 tags:
@@ -5326,7 +5326,7 @@ paths:
                 required: [app_slug, repo_slug_id, default_currency, resident_count, capabilities]
                 properties:
                   app_slug: { type: string, const: "sharehouse" }
-                  repo_slug_id: { type: string, const: "6c1fb5b4_sharehouse" }
+                  repo_slug_id: { type: string, const: "d49a5b82_sharehouse" }
                   default_currency: { type: string, pattern: "^[A-Z]{3}$" }
                   resident_count: { type: integer }
                   capabilities:

@@ -11,6 +11,13 @@ mkdir -p \
     /share/sharehouse/bank_imports \
     /run/sharehouse
 
+chown sharehouse:sharehouse /data
+chmod 0750 /data
+if [ -f /data/options.json ]; then
+    chown root:root /data/options.json
+    chmod 0600 /data/options.json
+fi
+
 chmod 0700 /run/sharehouse /data/attachments /data/backup /data/tmp
 chown -R sharehouse:sharehouse \
     /data/attachments \

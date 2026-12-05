@@ -398,7 +398,7 @@ ShareHouse declares `services: ["mqtt:want"]` in [`specs/config.yaml`](../specs/
     "manufacturer": "ShareHouse",
     "model": "ShareHouse Home Assistant App",
     "sw_version": "1.0.0",
-    "configuration_url": "homeassistant://hassio/ingress/6c1fb5b4_sharehouse"
+    "configuration_url": "homeassistant://hassio/ingress/d49a5b82_sharehouse"
   }
 }
 ```

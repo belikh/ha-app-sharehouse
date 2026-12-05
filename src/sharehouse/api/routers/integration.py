@@ -60,7 +60,7 @@ def get_integration_bootstrap(
     resident_count = int(res_cnt_row["cnt"]) if res_cnt_row else 0
     return {
         "app_slug": "sharehouse",
-        "repo_slug_id": "6c1fb5b4_sharehouse",
+        "repo_slug_id": "d49a5b82_sharehouse",
         "default_currency": currency,
         "resident_count": resident_count,
         "capabilities": [

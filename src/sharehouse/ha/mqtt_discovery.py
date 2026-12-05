@@ -148,7 +148,7 @@ class MqttDiscoveryBridge:
             "manufacturer": "ShareHouse",
             "model": "ShareHouse HA App",
             "sw_version": "1.0.0",
-            "configuration_url": "homeassistant://hassio/ingress/6c1fb5b4_sharehouse",
+            "configuration_url": "homeassistant://hassio/ingress/d49a5b82_sharehouse",
         }
 
     def _resident_device_block(self, resident_id: str, display_name: str) -> dict[str, Any]:

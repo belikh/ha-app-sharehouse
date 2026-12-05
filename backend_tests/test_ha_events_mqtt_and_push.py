@@ -514,7 +514,7 @@ async def test_scheduler_jobs_and_core_integration_8097_routes(
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         bs = await client.get("/api/v1/integration/bootstrap", headers=core_hdrs)
         assert bs.status_code == 200
-        assert bs.json()["repo_slug_id"] == "6c1fb5b4_sharehouse"
+        assert bs.json()["repo_slug_id"] == "d49a5b82_sharehouse"
 
         eb = await client.get(
             "/api/v1/integration/energy-backfill?category=electricity", headers=core_hdrs

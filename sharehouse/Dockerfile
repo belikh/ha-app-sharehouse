@@ -21,7 +21,7 @@ LABEL \
     io.hass.version="${BUILD_VERSION}" \
     org.opencontainers.image.title="ShareHouse" \
     org.opencontainers.image.description="Local-first share house management for Home Assistant" \
-    org.opencontainers.image.source="https://github.com/sharehouse-ha/ha-app-sharehouse" \
+    org.opencontainers.image.source="https://github.com/belikh/ha-app-sharehouse" \
     org.opencontainers.image.licenses="Apache-2.0" \
     org.opencontainers.image.version="${BUILD_VERSION}"
 
@@ -59,6 +59,7 @@ RUN apk add --no-cache \
 
 WORKDIR /app
 COPY pyproject.toml /app/pyproject.toml
+COPY sharehouse/README.md /app/sharehouse/README.md
 COPY src/ /app/src/
 COPY --from=frontend-builder /build/frontend/dist /app/static
 
