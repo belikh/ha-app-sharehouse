@@ -29,7 +29,7 @@ jobs:
       - name: Extract and verify manifest version
         id: meta
         run: |
-          VERSION="$(python3 -c 'import yaml; print(yaml.safe_load(open("sharehouse/config.yaml"))["version"])')"
+          VERSION="$(python3 -c 'import re; m = re.search(r"(?m)^version:\s*[\"\x27]?([^\"\x27\s#]+)[\"\x27]?", open("sharehouse/config.yaml", encoding="utf-8").read()); assert m; print(m.group(1))')"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG_VER="${GITHUB_REF_NAME#v}"
             if [[ "$TAG_VER" != "$VERSION" ]]; then
@@ -129,6 +129,9 @@ jobs:
 
       - name: Run Trivy CRITICAL CVE gate
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         with:
           image-ref: ghcr.io/belikh/sharehouse@${{ steps.build.outputs.digest }}
           format: table
@@ -146,8 +149,12 @@ jobs:
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ghcr.io/belikh/sharehouse@${{ steps.build.outputs.digest }}
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
           format: spdx-json
           output-file: sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
 
       - name: Upload SPDX SBOM artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -175,4 +182,4 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${GITHUB_REF_NAME}" ./sbom.spdx.json --generate-notes
+        run: gh release create "${GITHUB_REF_NAME}" ./sbom.spdx.json --title "ShareHouse ${GITHUB_REF_NAME}" --generate-notes

@@ -11,12 +11,13 @@ RUN npm run build
 FROM ghcr.io/home-assistant/base:3.24
 
 ARG BUILD_ARCH
+ARG TARGETARCH
 ARG BUILD_VERSION="1.0.0"
 
 LABEL \
     io.hass.name="ShareHouse" \
     io.hass.description="Local-first share house management for Home Assistant" \
-    io.hass.arch="${BUILD_ARCH}" \
+    io.hass.arch="${BUILD_ARCH:-${TARGETARCH}}" \
     io.hass.type="addon" \
     io.hass.version="${BUILD_VERSION}" \
     org.opencontainers.image.title="ShareHouse" \
