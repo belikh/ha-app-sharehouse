@@ -1,0 +1,106 @@
+# ShareHouse — Canonical 2026 Home Assistant App (Add-on) Manifest
+# Conforms to Home Assistant Supervisor 2026.x App Configuration Reference
+# Target Security Rating: 8/8 (5 base + 2 ingress + 1 custom apparmor.txt)
+# NOTE: No build.yaml (deprecated in Supervisor 2026.04.0) and no codenotary.
+
+name: ShareHouse
+version: "1.0.0"
+slug: sharehouse
+description: >-
+  Local-first share house management for Home Assistant: automated email bill
+  parsing, double-entry expense splitting, Australian banking reconciliation,
+  and peer household operations.
+url: "https://github.com/sharehouse-ha/ha-app-sharehouse"
+arch:
+  - aarch64
+  - amd64
+image: "ghcr.io/sharehouse-ha/sharehouse"
+stage: stable
+homeassistant: "2026.2.0"
+
+# Lifecycle & S6-Overlay v3 Supervision
+# init: false is mandatory when using ghcr.io/home-assistant/base:3.24 (S6 v3 requires PID 1).
+init: false
+startup: application
+boot: auto
+timeout: 30
+tmpfs: true
+
+# Home Assistant Ingress (Primary UI Listener — :8099, Supervisor 172.30.32.2 only)
+# panel_admin: false is required so non-admin housemates can access ShareHouse
+# (enforced server-side since Supervisor 2026.10.2).
+ingress: true
+ingress_port: 8099
+ingress_stream: true
+panel_icon: mdi:home-account
+panel_title: ShareHouse
+panel_admin: false
+
+# Network & Opt-in External Portal (:8098 disabled by default; zero security penalty)
+host_network: false
+ports:
+  8098/tcp: null
+ports_description:
+  8098/tcp: >-
+    Optional external portal for non-HA housemates and former tenants (disabled
+    by default; enable only behind a TLS reverse proxy or Cloudflare Tunnel).
+watchdog: "http://[HOST]:[PORT:8099]/api/health"
+
+# Storage Mounts (/data is always mounted RW and backed up automatically)
+# Uses modern 2026 {type, read_only, path} syntax; AppArmor confines /share
+# access strictly to /share/sharehouse/bank_imports/** (with directory-only /share/sharehouse/).
+map:
+  - type: share
+    read_only: false
+    path: /share
+  - type: app_config
+    read_only: false
+    path: /config
+
+# Home Assistant APIs & Services
+# hassio_api is false and hassio_role is omitted (no manager/admin penalty).
+# auth_api enables POST http://supervisor/auth (via X-Supervisor-Token) for
+# optional :8098 external logins without penalizing security rating.
+homeassistant_api: true
+hassio_api: false
+auth_api: true
+services:
+  - mqtt:want
+
+# SQLite WAL-Safe Backup Configuration (v1.0: atomic cold backup; v1.1 adds
+# optional hot backup with backup_pre VACUUM INTO hook)
+backup: cold
+backup_exclude:
+  - "cache/*"
+  - "tmp/*"
+
+# Mandatory Custom AppArmor Profile (specs/apparmor.txt -> +1 security rating)
+apparmor: true
+
+# Bootstrap Non-Secret Runtime Options
+# SECURITY: Never store IMAP passwords, OAuth refresh tokens, Up Bank PATs,
+# LLM API keys, or PDF unlock passwords in options.json (plaintext on disk).
+# All secrets are managed via the Web UI and stored in AES-256-GCM /data/vault.db.
+options:
+  log_level: info
+  default_currency: AUD
+  timezone: Australia/Sydney
+  mqtt_discovery_enabled: true
+  external_portal_enabled: false
+  max_upload_mb: 25
+  ocr_engine: tesseract
+  ocr_max_dpi: 300
+  raw_artifact_retention: "90d"
+  bank_import_watch_enabled: true
+
+schema:
+  log_level: list(trace|debug|info|notice|warning|error|fatal)
+  default_currency: match(^[A-Z]{3}$)
+  timezone: str
+  mqtt_discovery_enabled: bool
+  external_portal_enabled: bool
+  max_upload_mb: int(5,50)
+  ocr_engine: list(disabled|tesseract|rapidocr)
+  ocr_max_dpi: int(150,300)
+  raw_artifact_retention: list(0d|90d|1y|7y)
+  bank_import_watch_enabled: bool

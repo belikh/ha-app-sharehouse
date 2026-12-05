@@ -1,0 +1,406 @@
+# ShareHouse Deterministic Vendor Parsing Template (Stage 3A)
+# Reference Australian NEM Electricity Retailer Template (Origin Energy style)
+# Emits structured fields conforming strictly to specs/bill-extraction.schema.json (Draft 2020-12).
+# Compiled into in-memory Python re patterns at startup; zero external pdftotext subprocesses.
+
+template_id: au_origin_energy_electricity_v1
+template_schema_version: "1.0.0"
+target_bill_schema_version: "1.0.0"
+vendor_name: "Origin Energy"
+vendor_slug: "origin_energy_au"
+country: "AU"
+category: "electricity"
+currency: "AUD"
+gst_mode: "gst_inclusive_10pct"
+tax_rate_bps: 1000
+default_payment_method: "manual"
+maintainer: "sharehouse-templates"
+last_verified: "2026-12-04"
+description: >-
+  Deterministic Stage 3A YAML extraction template for Australian National Electricity
+  Market (NEM) residential electricity tax invoices modeled on Origin Energy layouts.
+  Supports standard 10% GST invoices, negative solar feed-in tariff credit notes (CR),
+  carried-over arrears isolation, actual vs estimated meter reads, fixed BPAY CRN
+  stability checks, and PayTo / Direct Debit / AutoPay detection.
+
+# ---------------------------------------------------------------------------
+# Section 1: Stage 1 Email & Attachment Matchers
+# Note: Content keywords allow matching even when a housemate forwards the PDF
+# from a personal Gmail/Outlook account (Stage 2 unwraps forwarded headers).
+# ---------------------------------------------------------------------------
+matchers:
+  from_domains:
+    - "originenergy.com.au"
+    - "e.originenergy.com.au"
+    - "billing.originenergy.com.au"
+  dkim_domains:
+    - "originenergy.com.au"
+  subject_patterns:
+    - '(?i)(?:your[ \t]+)?origin(?:[ \t]+energy)?[ \t]+(?:electricity[ \t]+)?(?:bill|tax[ \t]+invoice|invoice|statement|account[ \t]+statement)'
+    - '(?i)amended[ \t]+tax[ \t]+invoice[^\n]{0,120}electricity'
+  exclude_subject_patterns:
+    - '(?i)plan[ \t]+offer|special[ \t]+offer|newsletter|refer[ \t]+a[ \t]+friend|survey|outage[ \t]+alert'
+  attachment_mime_types:
+    - "application/pdf"
+  attachment_filename_patterns:
+    - '(?i)^[^\n]{0,200}(?:origin|elec|electricity|tax.?invoice|bill)[^\n]{0,120}\.pdf$'
+  content_keywords:
+    - "Origin Energy"
+    - "Tax Invoice"
+    - "National Metering Identifier"
+    - "NMI"
+    - "Biller Code"
+    - "kWh"
+  min_keyword_hits: 3
+
+# ---------------------------------------------------------------------------
+# Section 2: Stage 2 PDF Preprocessing, Decryption & Normalization Hints
+# Uses permissive stack: pikepdf (MPL-2.0) + pdfplumber (MIT) + pypdfium2 (Apache-2.0)
+# Explicitly excludes AGPL-3.0 PyMuPDF.
+# ---------------------------------------------------------------------------
+preprocessing:
+  extractor: "pdfplumber"
+  preserve_layout: true
+  normalize_nbsp: true  # Normalizes U+00A0 NBSP and U+202F narrow NBSP to ASCII 0x20 before Stage 3A regexes
+  pages_to_scan: [1, 2, 3]
+  ocr_fallback_min_chars_per_page: 50
+  ocr_max_dpi: 300
+  ocr_low_ram_dpi: 200
+  password_vault_hints:
+    enabled: true
+    candidate_order:
+      - "vendor_saved_password"
+      - "house_postcode"
+      - "account_holder_surname_upper"
+      - "account_holder_dob_ddmmyyyy"
+  date_input_formats:
+    - "%d %b %Y"
+    - "%d %B %Y"
+    - "%d/%m/%Y"
+  monetary_parser:
+    engine: "decimal_to_int64_cents"
+    currency_symbol: "$"
+    thousands_separator: ","
+    decimal_separator: "."
+    credit_suffix_negates: "CR"
+    credit_suffix_idempotent: true   # Always evaluates -abs(cents) so "-$45.20 CR" never double-negates to +4520
+    forbid_ieee754_float: true
+
+# ---------------------------------------------------------------------------
+# Section 3: Stage 3A Deterministic Field Extraction Rules
+# Single-quoted linear-time Python regex patterns (zero stacked optional \s*
+# quantifiers, O(N) ReDoS-safe) map directly to ExtractedBill fields.
+# ---------------------------------------------------------------------------
+fields:
+  utility_identifiers.account_ref:
+    # Scoped (?i:...) on label + single-space/hyphen token boundary prevents swallowing
+    # adjacent PDF columns under preserve_layout: true (e.g., "Issue Date:").
+    regex: '(?i:Account[ \t]+(?:Number|No\.?))(?:[ \t]*[:#][ \t]*|[ \t]+)([A-Z0-9]+(?:[ -][A-Z0-9]+){0,4})(?=[ \t]{2,}|[^A-Z0-9 -]|$)'
+    group: 1
+    required: false
+    postprocess:
+      - "strip_spaces"
+
+  utility_identifiers.invoice_number:
+    regex: '(?i)Invoice[ \t]+(?:Number|No\.?)(?:[ \t]*[:#][ \t]*|[ \t]+)([A-Z0-9-]{6,24})\b'
+    group: 1
+    required: true
+    postprocess:
+      - "strip"
+
+  utility_identifiers.nmi:
+    regex: '(?i)(?:National[ \t]+Metering[ \t]+Identifier(?:[ \t]*\(NMI\))?|NMI)(?:[ \t]*[:#][ \t]*|[ \t]+)([A-Z0-9]{10,11})\b'
+    group: 1
+    required: false
+    postprocess:
+      - "strip"
+      - "upper"
+    validate_pattern: '^[A-Z0-9]{10,11}$'
+
+  supersedes_invoice_number:
+    regex: '(?i)(?:Amended|Revised|Corrected)[ \t]+Tax[ \t]+Invoice[^\n]{0,120}(?:replaces|supersedes)[ \t]+(?:Invoice[ \t]+(?:(?:No\.?|Number|#)[ \t]+)?)?([A-Z0-9-]{6,24})\b'
+    group: 1
+    required: false
+    default: null
+    postprocess:
+      - "strip"
+
+  issue_date:
+    regex: '(?i)(?:Issue[ \t]+Date|Date[ \t]+of[ \t]+Issue|Bill[ \t]+Date)(?:[ \t]*:[ \t]*|[ \t]+)(\d{1,2}[ \t]+[A-Za-z]{3,9}[ \t]+\d{4}|\d{1,2}/\d{1,2}/\d{4})'
+    group: 1
+    required: true
+    postprocess:
+      - "parse_iso_date"
+
+  due_date:
+    regex: '(?i)(?:Due[ \t]+Date|Pay[ \t]+by|Payment[ \t]+Due)(?:[ \t]*:[ \t]*|[ \t]+)(\d{1,2}[ \t]+[A-Za-z]{3,9}[ \t]+\d{4}|\d{1,2}/\d{1,2}/\d{4})'
+    group: 1
+    required: false
+    nullable_when_matches: '(?i)\bno[ \t]+payment[ \t]+required\b|(?<![-\w])in[ \t]+credit\b|\bcredit[ \t]+balance\b'
+    nullable_when_matches_mode: "fallback_when_unmatched"  # Evaluated only when due_date.regex finds no explicit due date
+    default: null
+    postprocess:
+      - "parse_iso_date"
+
+  billing_period:
+    regex: '(?i)(?:Billing[ \t]+Period|Supply[ \t]+Period)(?:[ \t]*:[ \t]*|[ \t]+)(\d{1,2}[ \t]+[A-Za-z]{3,9}[ \t]+\d{4}|\d{1,2}/\d{1,2}/\d{4})[ \t]*(?:to|-|–)[ \t]*(\d{1,2}[ \t]+[A-Za-z]{3,9}[ \t]+\d{4}|\d{1,2}/\d{1,2}/\d{4})'
+    target_groups:
+      period_start: 1
+      period_end: 2
+    required: true
+    postprocess:
+      - "parse_iso_date"
+
+  previous_balance_cents:
+    regex: '(?i)(?:Previous[ \t]+Balance|Opening[ \t]+Balance|Last[ \t]+Bill)(?:[ \t]*:[ \t]*|[ \t]+)((?:(?:-[ \t]*\$|\$[ \t]*-|[-$])[ \t]*)?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?:[ \t]*CR\b)?)'
+    group: 1
+    required: false
+    default: 0
+    postprocess:
+      - "decimal_to_int64_cents"
+
+  payments_received_cents:
+    # Always parsed as non-negative integer magnitude because the accounting invariant
+    # subtracts payments_received_cents: previous - payments + new + adjustments == total.
+    regex: '(?i)(?:Payments?[ \t]+Received|Less[ \t]+Payments?)(?:[ \t]*:[ \t]*|[ \t]+)(?:(?:-[ \t]*\$|\$[ \t]*-|[-$])[ \t]*)?((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})(?:[ \t]*CR\b)?'
+    group: 1
+    required: false
+    default: 0
+    postprocess:
+      - "decimal_to_uint64_cents"
+
+  new_charges_cents:
+    regex: '(?i)(?:New[ \t]+Charges|Current[ \t]+Electricity[ \t]+Charges|Total[ \t]+New[ \t]+Charges)(?:[ \t]+\(incl\.?[ \t]*GST\))?(?:[ \t]*:[ \t]*|[ \t]+)((?:(?:-[ \t]*\$|\$[ \t]*-|[-$])[ \t]*)?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?:[ \t]*CR\b)?)'
+    group: 1
+    required: true
+    postprocess:
+      - "decimal_to_int64_cents"
+
+  adjustments_credits_cents:
+    # Credit-labeled lines (e.g., unsigned "Solar Feed-in Credit: $30.00") apply idempotent
+    # negation (-abs(cents)) via negate_when_label_matches so "-$30.00", "$30.00 CR",
+    # "-$30.00 CR", and unsigned "$30.00" under a credit label all normalize to -3000.
+    regex: '(?i)(?:Adjustments?[ \t]*(?:&|and)[ \t]*Credits?|Solar[ \t]+Feed-?in[ \t]+Credit|Credits?[ \t]*(?:&|and)[ \t]*Rebates?)(?:[ \t]*:[ \t]*|[ \t]+)((?:(?:-[ \t]*\$|\$[ \t]*-|[-$])[ \t]*)?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?:[ \t]*CR\b)?)'
+    group: 1
+    required: false
+    default: 0
+    negate_when_label_matches: '(?i)Solar[ \t]+Feed-?in[ \t]+Credit|Credits?[ \t]*(?:&|and)[ \t]*Rebates?'
+    negate_idempotent: true
+    postprocess:
+      - "decimal_to_int64_cents"
+
+  tax_cents:
+    # Strictly non-negative int64; AU residential solar FiT is GST-free so supply/usage
+    # GST remains >= 0 even when net total_amount_due_cents is negative (CR).
+    # Matches "Total GST:", "Total GST included:", "Total GST amount:", "Includes GST of", "GST amount:", "GST (10%):".
+    regex: '(?i)(?:Total[ \t]+GST(?:[ \t]+(?:included|amount))?|Includes?[ \t]+GST[ \t]+of|GST[ \t]+(?:amount|\(10%\)))(?:[ \t]*:[ \t]*|[ \t]+)(?:\$[ \t]*)?((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})'
+    group: 1
+    required: true
+    postprocess:
+      - "decimal_to_uint64_cents"
+
+  total_amount_due_cents:
+    regex: '(?i)(?:Total[ \t]+Amount[ \t]+Due|Amount[ \t]+Due|Total[ \t]+Payable)(?:[ \t]*:[ \t]*|[ \t]+)((?:(?:-[ \t]*\$|\$[ \t]*-|[-$])[ \t]*)?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?:[ \t]*CR\b)?)'
+    group: 1
+    required: true
+    postprocess:
+      - "decimal_to_int64_cents"
+
+  payment_refs.bpay_biller_code:
+    regex: '(?i)Biller[ \t]+Code(?:[ \t]*:[ \t]*|[ \t]+)(\d{3,10})\b'
+    group: 1
+    required: false
+    postprocess:
+      - "strip"
+    validate_pattern: '^\d{3,10}$'
+
+  payment_refs.bpay_crn:
+    # Anchored strictly to the BPAY block (bounded 160-char window after Biller Code, or explicit
+    # BPAY Ref/CRN label) with (?<!Your[ \t]) guard so header/footer "Your Reference:" lines never hijack CRN.
+    # Digit-bounded capture (\d(?:[ \t]?\d){1,19}) eliminates ReDoS backtracking; spaces stripped.
+    regex: '(?is)(?:\bBiller[ \t]+Code(?:[ \t]*:[ \t]*|[ \t]+)\d{3,10}.{0,160}?(?:(?<!Your[ \t])\b(?:Customer[ \t]+)?Ref(?:erence)?(?:[ \t]+(?:No\.?|Number))?|\bCRN)|\bBPAY[ \t]+(?:Ref(?:erence)?|CRN)|\bCRN)(?:[ \t]*:[ \t]*|[ \t]+)(\d(?:[ \t]?\d){1,19})\b'
+    group: 1
+    required: false
+    postprocess:
+      - "strip_spaces"
+    validate_pattern: '^\d{2,20}$'
+
+  payment_refs.bpay_crn_type:
+    static_value: "fixed"
+    emit_only_if_present: "payment_refs.bpay_crn"
+
+  meter_read_type:
+    regex: '(?i)Read(?:ing)?[ \t]+Type(?:[ \t]*:[ \t]*|[ \t]+)(Actual|Estimat(?:ed|e))\b'
+    group: 1
+    required: false
+    value_map:
+      actual: "actual"
+      estimate: "estimated"
+      estimated: "estimated"
+    default: "not_applicable"
+
+  usage.quantity:
+    regex: '(?i)(?:Total[ \t]+(?:Electricity[ \t]+)?Usage|Total[ \t]+Consumption)(?:[ \t]*:[ \t]*|[ \t]+)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)[ \t]*kWh\b'
+    group: 1
+    required: false
+    postprocess:
+      - "strip_commas"
+      - "parse_decimal_number"
+
+  usage.unit:
+    static_value: "kWh"
+    emit_only_if_present: "usage.quantity"
+
+  payment_method:
+    ordered_rules:
+      - pattern: '(?i)\b(?:no|not|never|not[ \t]+enrolled[ \t]+in)[ \t]+(?:Auto[ \t]*-?Pay|Direct[ \t]+Debit|PayTo)\b'
+        value: "manual"
+      - pattern: '(?i)(?<!\bno[ \t])(?<!\bnot[ \t])(?<!\bnot[ \t]enrolled[ \t]in[ \t])(?:PayTo[ \t]+agreement|debited[ \t]+via[ \t]+PayTo)'
+        value: "payto"
+      - pattern: '(?i)(?<!\bno[ \t])(?<!\bnot[ \t])(?<!\bnot[ \t]enrolled[ \t]in[ \t])Direct[ \t]+Debit[ \t]+(?:(?:is[ \t]+)?scheduled|will[ \t]+be[ \t]+deducted|is[ \t]+set[ \t]+up)'
+        value: "direct_debit"
+      - pattern: '(?i)(?<!\bno[ \t])(?<!\bnot[ \t])(?<!\bnot[ \t]enrolled[ \t]in[ \t])(?:\bAuto[ \t]*-?Pay[ \t]+(?:(?:is[ \t]+)?(?:scheduled|enabled|active|set[ \t]+up)|will[ \t]+be[ \t]+(?:charged|debited))\b|\bautomatically[ \t]+charged[ \t]+to[ \t]+your[ \t]+(?:credit|debit)[ \t]+card\b)'
+        value: "autopay"
+    default: "manual"
+
+# ---------------------------------------------------------------------------
+# Section 4: pdfplumber Line-Item Table Extraction Rules
+# Enables hybrid_supply_plus_usage splitting (fixed daily supply vs metered usage).
+# ---------------------------------------------------------------------------
+line_items_table:
+  enabled: true
+  table_settings:
+    vertical_strategy: "text"
+    horizontal_strategy: "text"
+    snap_tolerance: 3
+  header_patterns:
+    description: '(?i)description|charge\s+details'
+    quantity: '(?i)usage|qty|days|quantity'
+    rate: '(?i)rate|price'
+    amount: '(?i)amount|total'
+    gst: '(?i)gst'
+  charge_type_rules:
+    - pattern: '(?i)daily\s+supply|service\s+to\s+property|supply\s+charge'
+      charge_type: "supply_charge"
+      gst_applicable: true
+    - pattern: '(?i)peak|off.?peak|shoulder|general\s+usage|controlled\s+load|anytime\s+usage'
+      charge_type: "usage_charge"
+      gst_applicable: true
+    - pattern: '(?i)solar\s+feed.?in|solar\s+export|fit\s+credit'
+      charge_type: "solar_feed_in"
+      gst_applicable: false
+    - pattern: '(?i)pay\s+on\s+time\s+discount|discount'
+      charge_type: "discount"
+      gst_applicable: true
+    - pattern: '(?i)energy\s+bill\s+relief|government\s+rebate|concession'
+      charge_type: "rebate"
+      gst_applicable: false
+    - pattern: '(?i)late\s+payment\s+fee|dishonour\s+fee|card\s+surcharge'
+      charge_type: "fee"
+      gst_applicable: false
+
+# ---------------------------------------------------------------------------
+# Section 5: Stage 4 Deterministic Validation & Anomaly Hooks
+# ---------------------------------------------------------------------------
+validation_hooks:
+  - name: "accounting_balance_equation"
+    expression: "previous_balance_cents - payments_received_cents + new_charges_cents + adjustments_credits_cents == total_amount_due_cents"
+    tolerance_cents: 0
+    on_fail_status: "FAIL"
+    anomaly_code: "ACCOUNTING_INVARIANT_MISMATCH"
+    severity: "error"
+
+  - name: "au_gst_10pct_check"
+    # Pure integer arithmetic (zero IEEE 754 float division): AU 10% GST-inclusive
+    # taxable_new_charges_cents satisfies tax_cents == taxable_new_charges_cents / 11
+    # within +/- 2 cents rounding tolerance (|tax_cents * 11 - taxable_new_charges_cents| <= 22).
+    # taxable_new_charges_cents excludes GST-free line items (e.g., AU government Energy
+    # Bill Relief rebates where charge_type == 'rebate' and gst_applicable is False, plus solar FiT).
+    expression: "abs(tax_cents * 11 - taxable_new_charges_cents) <= 22"
+    applies_when: "taxable_new_charges_cents > 0"
+    on_fail_status: "WARN"
+    anomaly_code: "TAX_RATE_MISMATCH"
+    severity: "warn"
+
+  - name: "period_dates_presence"
+    # Both period_start and period_end must be populated together, or both None for non-periodic bills.
+    expression: "(period_start is None and period_end is None) or (period_start is not None and period_end is not None)"
+    on_fail_status: "FAIL"
+    anomaly_code: "MISSING_PERIOD_DATES"
+    severity: "error"
+
+  - name: "date_chronology"
+    # Safe when period_start, period_end, or due_date are None; allows 1-day inclusive period (0 <= days <= 370).
+    expression: "(period_start is None or period_end is None or (period_end >= period_start and 0 <= (period_end - period_start).days <= 370)) and (due_date is None or due_date >= issue_date)"
+    on_fail_status: "FAIL"
+    anomaly_code: "DATE_CHRONOLOGY_ERROR"
+    severity: "error"
+
+  - name: "arrears_carryover_guard"
+    condition: "previous_balance_cents > 0"
+    on_trigger_status: "WARN"
+    anomaly_code: "ARREARS_CARRIED_OVER"
+    severity: "warn"
+    splittable_principal_expression: "new_charges_cents + adjustments_credits_cents"
+    emit_ha_event: "sharehouse_arrears_detected"
+
+  - name: "credit_or_zero_bill_notice"
+    condition: "total_amount_due_cents <= 0"
+    on_trigger_status: "WARN"
+    anomaly_code: "ZERO_OR_CREDIT_BILL"
+    severity: "info"
+    set_is_credit_note_when_negative: true
+
+  - name: "bpay_crn_stability_check"
+    condition: "bpay_crn_changed_from_prior_bill_for_same_account"
+    on_trigger_status: "WARN"
+    anomaly_code: "VARIABLE_CRN_CHANGED"
+    severity: "warn"
+
+  - name: "estimated_read_notice"
+    condition: "meter_read_type == 'estimated'"
+    on_trigger_status: "WARN"
+    anomaly_code: "ESTIMATED_METER_READ"
+    severity: "info"
+
+  - name: "historical_anomaly_bounds"
+    metric: "new_charges_cents"
+    baseline: "rolling_6_bill_median"
+    spike_ratio: 1.8
+    drop_ratio: 0.3
+    on_spike_anomaly_code: "AMOUNT_SPIKE"
+    on_drop_anomaly_code: "AMOUNT_DROP"
+    on_trigger_status: "WARN"
+    severity: "warn"
+
+# ---------------------------------------------------------------------------
+# Section 6: Composite Confidence Scoring & Per-Vendor Auto-Approve Gate
+# Auto-approve is strictly OFF by default for every newly configured vendor.
+# ---------------------------------------------------------------------------
+confidence_scoring:
+  base_score: 1.0
+  penalties:
+    missing_nmi: -0.05
+    missing_usage: -0.05
+    missing_due_date_on_positive_bill: -0.10
+    ocr_fallback_used: -0.15
+    estimated_meter_read: -0.03
+    warn_hook_triggered: -0.15
+  fail_hook_max_score: 0.40
+
+auto_approve_policy:
+  default_enabled: false
+  requires_vendor_opt_in: true
+  min_confidence_score: 0.95
+  required_validation_status: "PASS"
+  allowed_extraction_tiers:
+    - "template"
+    - "qr_deterministic"
+  block_conditions:
+    - "previous_balance_cents > 0"
+    - "total_amount_due_cents <= 0"
+    - "is_credit_note is True"
+    - "supersedes_invoice_number is not None"
+    - "meter_read_type == 'estimated'"
+    - "vendor_prior_approved_bills < 1"
+    - "len(anomalies) > 0"

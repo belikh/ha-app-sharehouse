@@ -1,0 +1,407 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Download,
+  KeyRound,
+  Lock,
+  Mail,
+  Palette,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Unlock,
+  UserPlus,
+} from 'lucide-react';
+import { apiFetch, apiFetchBlob } from '../lib/ingress';
+import { useTheme, type ShareHouseTheme } from '../lib/theme';
+import type {
+  AuthMeResponse,
+  EmailAccount,
+  HouseSettings,
+  Resident,
+  SystemInfoResponse,
+  VaultSecretMetadata,
+  VendorProfile,
+} from '../lib/types';
+import { VaultBoyStatus } from '../components/VaultBoyStatus';
+import { ErrorBanner } from '../components/ErrorBanner';
+
+interface SettingsPageProps {
+  me: AuthMeResponse;
+  house: HouseSettings | null;
+  onHouseUpdated: () => void;
+}
+
+export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
+  const { theme, setTheme } = useTheme();
+  const [sysInfo, setSysInfo] = useState<SystemInfoResponse | null>(null);
+  const [vaultSecrets, setVaultSecrets] = useState<VaultSecretMetadata[]>([]);
+  const [emailAccounts, setEmailAccounts] = useState<EmailAccount[]>([]);
+  const [vendors, setVendors] = useState<VendorProfile[]>([]);
+  const [residents, setResidents] = useState<Resident[]>([]);
+  const [houseName, setHouseName] = useState(house?.house_name ?? '');
+  const [payidVal, setPayidVal] = useState(house?.house_payid_value ?? '');
+  const [retention, setRetention] = useState(house?.raw_artifact_retention ?? '90d');
+
+  useEffect(() => {
+    if (!house) return;
+    setHouseName(house.house_name ?? '');
+    setPayidVal(house.house_payid_value ?? '');
+    setRetention(house.raw_artifact_retention ?? '90d');
+  }, [house]);
+
+  // Vault unlock + add secret
+  const [unlockPass, setUnlockPass] = useState('');
+  const [secCategory, setSecCategory] = useState('email_imap');
+  const [secLabel, setSecLabel] = useState('');
+  const [secPlain, setSecPlain] = useState('');
+
+  // Invite creation
+  const [inviteResId, setInviteResId] = useState('');
+  const [inviteRole, setInviteRole] = useState<'member' | 'guest' | 'former_tenant'>('member');
+  const [createdInvite, setCreatedInvite] = useState<{ claim_url: string; token: string } | null>(null);
+
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const loadSettings = useCallback(async () => {
+    setError(null);
+    try {
+      const [infoRes, resList, emailRes, vendRes] = await Promise.all([
+        apiFetch<SystemInfoResponse>('/api/v1/system/info'),
+        apiFetch<Resident[]>('/api/v1/residents'),
+        apiFetch<EmailAccount[]>('/api/v1/email/accounts'),
+        apiFetch<VendorProfile[]>('/api/v1/vendors'),
+      ]);
+      setSysInfo(infoRes);
+      setResidents(resList);
+      setEmailAccounts(emailRes);
+      setVendors(vendRes);
+      if (resList.length > 0) {
+        setInviteResId((prev) => prev || resList[0].id);
+      }
+
+      try {
+        const v = await apiFetch<VaultSecretMetadata[]>('/api/v1/vault');
+        setVaultSecrets(v);
+      } catch {
+        // Vault may be locked (423)
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to load settings.');
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
+  const saveHouse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiFetch('/api/v1/house', {
+        method: 'PATCH',
+        body: {
+          house_name: houseName,
+          house_payid_value: payidVal || null,
+          house_payid_type: payidVal ? (payidVal.includes('@') ? 'email' : 'phone') : null,
+          raw_artifact_retention: retention,
+        },
+      });
+      setNotice('Household settings saved.');
+      onHouseUpdated();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update settings.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const unlockVault = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiFetch('/api/v1/vault/unlock', {
+        method: 'POST',
+        body: { passphrase: unlockPass },
+      });
+      setUnlockPass('');
+      setNotice('Encrypted vault unlocked in RAM.');
+      await loadSettings();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Vault unlock failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addSecret = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!secLabel.trim() || !secPlain) return;
+    setBusy(true);
+    try {
+      await apiFetch('/api/v1/vault', {
+        method: 'POST',
+        body: { category: secCategory, label: secLabel.trim(), plaintext_value: secPlain },
+      });
+      setSecLabel('');
+      setSecPlain('');
+      await loadSettings();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to store secret.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const generateInvite = async () => {
+    if (!inviteResId) return;
+    setError(null);
+    try {
+      const res = await apiFetch<{ claim_url: string; token: string }>('/api/v1/auth/invites', {
+        method: 'POST',
+        body: { resident_id: inviteResId, role: inviteRole, invite_type: 'onboarding_invite', ttl_hours: 72 },
+      });
+      setCreatedInvite(res);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to generate invite.');
+    }
+  };
+
+  const downloadArchive = async () => {
+    setError(null);
+    try {
+      const { blob } = await apiFetchBlob('/api/v1/system/export-archive');
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'sharehouse-archive.sharc';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Archive export failed.');
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <ErrorBanner message={error} />
+      {notice && (
+        <div className="sh-card p-3 text-xs" style={{ backgroundColor: 'var(--sh-success-soft)', color: 'var(--sh-success)' }}>
+          {notice}
+        </div>
+      )}
+
+      <div>
+        <h1 className="text-2xl font-bold sh-glow-text">Settings, Vault & Invites</h1>
+        <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+          {sysInfo ? `v${sysInfo.version} · Backup: ${sysInfo.backup_mode} · Portal :8098 ${sysInfo.external_portal_enabled ? 'Enabled' : 'Disabled'}` : 'Admin configuration'}
+        </p>
+      </div>
+
+      {/* Theme Selector (Calm Default vs Opt-In Pip-Boy Mark IV) */}
+      <div className="sh-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Palette className="h-4 w-4" />
+              Interface Theme (Per-Device Preference)
+            </h2>
+            <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+              Switch cleanly between the calm peer-household default and Fallout Pip-Boy Mark IV CRT modes without resetting forms.
+            </p>
+          </div>
+          <VaultBoyStatus mood="settled" label="MARK IV THEME PREVIEW" size={48} forceShow />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {(
+            [
+              ['calm', 'Calm Household (Default)', 'Clean light surfaces & teal accent'],
+              ['pipboy-green', 'Pip-Boy Mark IV (Green)', 'Phosphor Green #1aff1a + CRT scanlines'],
+              ['pipboy-amber', 'Pip-Boy Mark IV (Amber)', 'Warm Amber #ffb642 + CRT scanlines'],
+            ] as Array<[ShareHouseTheme, string, string]>
+          ).map(([id, title, desc]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTheme(id)}
+              className={`p-3 rounded text-left border ${theme === id ? 'font-semibold' : ''}`}
+              style={{
+                borderColor: theme === id ? 'var(--sh-accent)' : 'var(--sh-border)',
+                backgroundColor: theme === id ? 'var(--sh-accent-soft)' : 'var(--sh-surface-muted)',
+              }}
+            >
+              <div className="text-sm">{title}</div>
+              <div className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>{desc}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* House Settings */}
+      <form onSubmit={saveHouse} className="sh-card p-4 space-y-3">
+        <h2 className="text-sm font-semibold">Household Policies</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="text-xs font-medium block mb-1">House Name</label>
+            <input className="sh-input text-xs" value={houseName} onChange={(e) => setHouseName(e.target.value)} />
+          </div>
+          <div>
+            <label className="text-xs font-medium block mb-1">House PayID</label>
+            <input className="sh-input text-xs" value={payidVal} onChange={(e) => setPayidVal(e.target.value)} />
+          </div>
+          <div>
+            <label className="text-xs font-medium block mb-1">Raw Attachment TTL</label>
+            <select className="sh-input text-xs" value={retention} onChange={(e) => setRetention(e.target.value as '0d' | '90d' | '1y' | '7y')}>
+              <option value="0d">0d (Parse & Delete)</option>
+              <option value="90d">90d (Quarterly Default)</option>
+              <option value="1y">1y (Annual)</option>
+              <option value="7y">7y (Tax Archive)</option>
+            </select>
+          </div>
+        </div>
+        <button type="submit" disabled={busy} className="sh-btn-primary px-4 py-1.5 text-xs">
+          Save Household Settings
+        </button>
+      </form>
+
+      {/* Encrypted Secret Vault */}
+      <div className="sh-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold flex items-center gap-2">
+            <Lock className="h-4 w-4" />
+            Encrypted Secret Vault (/data/vault.db · Write-Only Masked)
+          </h2>
+          {sysInfo?.vault_locked && me.auth_channel === 'ingress' && (
+            <form onSubmit={unlockVault} className="flex gap-2">
+              <input
+                type="password"
+                className="sh-input text-xs w-44"
+                placeholder="Key Mode 2 Passphrase"
+                value={unlockPass}
+                onChange={(e) => setUnlockPass(e.target.value)}
+              />
+              <button type="submit" className="sh-btn-primary px-3 py-1 text-xs inline-flex items-center gap-1">
+                <Unlock className="h-3.5 w-3.5" /> Unlock
+              </button>
+            </form>
+          )}
+        </div>
+
+        <form onSubmit={addSecret} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <select className="sh-input text-xs" value={secCategory} onChange={(e) => setSecCategory(e.target.value)}>
+            <option value="email_imap">email_imap</option>
+            <option value="email_oauth">email_oauth</option>
+            <option value="bank_up">bank_up</option>
+            <option value="bank_cdr">bank_cdr</option>
+            <option value="webhook_hmac">webhook_hmac</option>
+            <option value="llm_api">llm_api</option>
+            <option value="pdf_password">pdf_password</option>
+          </select>
+          <input className="sh-input text-xs" placeholder="Label" value={secLabel} onChange={(e) => setSecLabel(e.target.value)} required />
+          <input className="sh-input text-xs" type="password" placeholder="Secret Value (write-only)" value={secPlain} onChange={(e) => setSecPlain(e.target.value)} required />
+          <button type="submit" disabled={busy} className="sh-btn-secondary px-3 py-1.5 text-xs inline-flex items-center justify-center gap-1">
+            <Plus className="h-3.5 w-3.5" /> Store Secret
+          </button>
+        </form>
+
+        <div className="space-y-1.5">
+          {vaultSecrets.map((s) => (
+            <div key={s.id} className="flex items-center justify-between p-2 rounded text-xs font-mono" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+              <div>
+                <span className="font-semibold">{s.label}</span> ({s.category}) · {s.masked_hint} · v{s.key_version}
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  setError(null);
+                  try {
+                    await apiFetch(`/api/v1/vault/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+                    await loadSettings();
+                  } catch (err: unknown) {
+                    setError(err instanceof Error ? err.message : 'Failed to delete secret.');
+                  }
+                }}
+                className="text-red-500 p-1"
+                title="Delete secret"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Resident Invites & Offboarding */}
+      <div className="sh-card p-4 space-y-3">
+        <h2 className="text-sm font-semibold flex items-center gap-2">
+          <UserPlus className="h-4 w-4" />
+          Residents & Single-Use Onboarding Invites ({residents.length})
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <select className="sh-input text-xs" value={inviteResId} onChange={(e) => setInviteResId(e.target.value)}>
+            {residents.map((r) => (
+              <option key={r.id} value={r.id}>{r.display_name} ({r.role})</option>
+            ))}
+          </select>
+          <select className="sh-input text-xs" value={inviteRole} onChange={(e) => setInviteRole(e.target.value as 'member' | 'guest' | 'former_tenant')}>
+            <option value="member">member</option>
+            <option value="guest">guest (time-bounded)</option>
+            <option value="former_tenant">former_tenant</option>
+          </select>
+          <button type="button" onClick={generateInvite} className="sh-btn-primary px-3 py-1.5 text-xs inline-flex items-center justify-center gap-1">
+            <KeyRound className="h-3.5 w-3.5" /> Generate Invite Link
+          </button>
+        </div>
+        {createdInvite && (
+          <div className="p-2.5 rounded text-xs font-mono break-all" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+            Claim Path: {createdInvite.claim_url}
+          </div>
+        )}
+      </div>
+
+      {/* Email & Vendors + Portable Archive */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="sh-card p-4 space-y-2">
+          <h2 className="text-sm font-semibold flex items-center gap-2">
+            <Mail className="h-4 w-4" /> Email Ingestion Accounts ({emailAccounts.length})
+          </h2>
+          {emailAccounts.map((acc) => (
+            <div key={acc.id} className="flex items-center justify-between p-2 rounded text-xs" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+              <div>
+                <div className="font-semibold">{acc.label} ({acc.email_address})</div>
+                <div style={{ color: 'var(--sh-text-muted)' }}>{acc.channel_type} · {acc.status}</div>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  setError(null);
+                  try {
+                    await apiFetch(`/api/v1/email/accounts/${encodeURIComponent(acc.id)}/sync`, { method: 'POST' });
+                    setNotice(`Triggered sync for ${acc.label}.`);
+                  } catch (err: unknown) {
+                    setError(err instanceof Error ? err.message : 'Email sync failed.');
+                  }
+                }}
+                className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+              >
+                <RefreshCw className="h-3 w-3" /> Sync
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <div className="sh-card p-4 space-y-3">
+          <h2 className="text-sm font-semibold">Vendors ({vendors.length}) & Portable Archive</h2>
+          <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+            Export an AES-256-GCM encrypted household archive excluding plaintext secrets.
+          </p>
+          <button type="button" onClick={downloadArchive} className="sh-btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5">
+            <Download className="h-3.5 w-3.5" /> Export Encrypted Archive (.sharc)
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

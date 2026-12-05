@@ -1,0 +1,33 @@
+configuration:
+  log_level:
+    name: Log level
+    description: Logging verbosity for the ShareHouse service.
+  default_currency:
+    name: Default currency
+    description: ISO 4217 3-letter uppercase currency code (for example AUD).
+  timezone:
+    name: Timezone
+    description: IANA timezone used for recurring schedules, digests, and banking date matching.
+  mqtt_discovery_enabled:
+    name: MQTT Discovery
+    description: Publish optional Home Assistant MQTT Discovery entities when an MQTT broker is available.
+  external_portal_enabled:
+    name: External portal (:8098)
+    description: Enable the isolated external portal and webhook listener on port 8098 (place behind TLS).
+  max_upload_mb:
+    name: Max upload size (MiB)
+    description: Streaming upload size limit (5 to 50 MiB) for bill PDFs, receipts, and bank statements.
+  ocr_engine:
+    name: OCR engine
+    description: OCR engine for scanned PDFs (disabled, tesseract, or rapidocr on >=4 GB hosts).
+  ocr_max_dpi:
+    name: Max OCR DPI
+    description: Maximum rasterization DPI (150 to 300; capped at 200 on hosts with <=2.5 GB RAM).
+  raw_artifact_retention:
+    name: Raw attachment retention
+    description: Retention period for raw ingested bill PDFs and EML files (0d, 90d, 1y, or 7y).
+  bank_import_watch_enabled:
+    name: Bank import watch folder
+    description: Periodically scan /share/sharehouse/bank_imports/ for OFX, QFX, CSV, and PDF statements.
+network:
+  8098/tcp: Optional isolated external portal & webhooks (place behind TLS reverse proxy or Cloudflare Tunnel).

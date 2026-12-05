@@ -1,0 +1,8 @@
+#!/usr/bin/with-contenv bashio
+set -euo pipefail
+
+export OMP_THREAD_LIMIT=1
+export PYTHONDONTWRITEBYTECODE=1
+export SHAREHOUSE_RUNTIME_OPTIONS="/run/sharehouse/runtime-options.json"
+
+exec s6-setuidgid sharehouse /opt/venv/bin/python -m sharehouse.main

@@ -1,0 +1,9 @@
+# ShareHouse — Home Assistant App Store Repository Manifest
+# Place at the root of the Git repository alongside the sharehouse/ app folder.
+# Supervisor derives the 8-char Repo ID from SHA-1(git_url)[:8]
+# (https://github.com/sharehouse-ha/ha-app-sharehouse -> 6c1fb5b4).
+# Keep the repository Git URL permanently stable after publication.
+
+name: ShareHouse Home Assistant Apps
+url: "https://github.com/sharehouse-ha/ha-app-sharehouse"
+maintainer: "ShareHouse Contributors <maintainers@sharehouse-ha.example>"

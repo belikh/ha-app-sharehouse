@@ -1,0 +1,869 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sharehouse.local/schemas/bill-extraction.schema.json",
+  "title": "ExtractedBill",
+  "description": "Canonical structured bill extraction contract emitted by Stage 3 (Template / QR / Local LLM / Cloud LLM / Manual) and validated by Stage 4 (Accounting Invariants & Anomaly Detection) of the ShareHouse Home Assistant App. All monetary fields are strictly 64-bit signed integers in minor currency units (*_cents) with zero IEEE 754 floating-point values. Runtime Note: Stage 4 validates re-hydrated payloads with Pydantic v2 StrictInt (rejecting whole floats such as 123.0 that JSON Schema integer permits) and Python datetime.date calendar parsing (rejecting impossible calendar dates such as 2026-02-30 independently of JSON Schema FormatChecker).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "vendor_name",
+    "category",
+    "currency",
+    "issue_date",
+    "due_date",
+    "period_start",
+    "period_end",
+    "new_charges_cents",
+    "previous_balance_cents",
+    "payments_received_cents",
+    "adjustments_credits_cents",
+    "tax_cents",
+    "total_amount_due_cents",
+    "meter_read_type",
+    "payment_method",
+    "extraction_tier",
+    "confidence_score",
+    "validation_status",
+    "payment_refs"
+  ],
+  "$defs": {
+    "isoDate": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+    },
+    "nullableIsoDate": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date",
+      "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+    },
+    "int64Signed": {
+      "type": "integer",
+      "minimum": -9223372036854775808,
+      "maximum": 9223372036854775807
+    },
+    "int64NonNegative": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+(\\.\\d+)?$",
+      "description": "Semantic version of the ExtractedBill contract (e.g., '1.0.0').",
+      "examples": [
+        "1.0.0"
+      ]
+    },
+    "vendor_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "Normalized utility retailer, ISP, landlord, council, or supplier name."
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "electricity",
+        "gas",
+        "water",
+        "internet",
+        "rent",
+        "council_rates",
+        "insurance",
+        "streaming",
+        "consumables",
+        "other"
+      ],
+      "description": "Canonical household bill category mapped to the ShareHouse Chart of Accounts (5010-5190)."
+    },
+    "currency": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 3,
+      "pattern": "^[A-Z]{3}$",
+      "description": "ISO 4217 3-letter uppercase currency code (e.g., 'AUD', 'EUR', 'CHF', 'NZD', 'USD', 'GBP')."
+    },
+    "issue_date": {
+      "$ref": "#/$defs/isoDate",
+      "description": "Invoice issue or statement date in ISO 8601 calendar format (YYYY-MM-DD)."
+    },
+    "due_date": {
+      "$ref": "#/$defs/nullableIsoDate",
+      "description": "Payment due date in ISO 8601 calendar format (YYYY-MM-DD), or null for $0.00 notifications, solar credit notes, or already-paid receipts."
+    },
+    "period_start": {
+      "$ref": "#/$defs/nullableIsoDate",
+      "description": "Billing supply period start date (inclusive, YYYY-MM-DD), or null for one-off non-periodic bills."
+    },
+    "period_end": {
+      "$ref": "#/$defs/nullableIsoDate",
+      "description": "Billing supply period end date (inclusive, YYYY-MM-DD), or null for one-off non-periodic bills."
+    },
+    "new_charges_cents": {
+      "$ref": "#/$defs/int64Signed",
+      "description": "Current-period new charges in integer minor units (e.g., AUD cents), tax-inclusive where applicable. Signed int64 to accommodate standalone credit notes."
+    },
+    "previous_balance_cents": {
+      "$ref": "#/$defs/int64Signed",
+      "description": "Balance carried forward from the prior statement in integer minor units. Positive = unpaid arrears; 0 = paid in full; negative = prior credit balance carried over."
+    },
+    "payments_received_cents": {
+      "$ref": "#/$defs/int64NonNegative",
+      "description": "Non-negative magnitude of payments credited by the vendor since the prior statement in integer minor units (subtracted in the accounting invariant)."
+    },
+    "adjustments_credits_cents": {
+      "$ref": "#/$defs/int64Signed",
+      "description": "Signed current-period adjustments in integer minor units: negative for solar feed-in credits, concessions, rebates, or discounts; positive for late fees or dishonour surcharges; 0 when none."
+    },
+    "tax_cents": {
+      "$ref": "#/$defs/int64NonNegative",
+      "description": "Non-negative tax component (e.g., 10% AU GST or EU VAT) in integer minor units. Explicitly permits 0 for GST-free Australian residential water/sewerage and council rates."
+    },
+    "total_amount_due_cents": {
+      "$ref": "#/$defs/int64Signed",
+      "description": "Total amount payable on the statement in integer minor units. Must satisfy: previous_balance_cents - payments_received_cents + new_charges_cents + adjustments_credits_cents == total_amount_due_cents. Default splittable principal is new_charges_cents + adjustments_credits_cents. Negative indicates a credit balance (CR); 0 indicates a $0.00 statement."
+    },
+    "meter_read_type": {
+      "type": "string",
+      "enum": [
+        "actual",
+        "estimated",
+        "not_applicable"
+      ],
+      "description": "Utility meter reading basis. Estimated reads trigger move-out self-read awareness and catch-up anomaly monitoring."
+    },
+    "payment_method": {
+      "type": "string",
+      "enum": [
+        "manual",
+        "autopay",
+        "direct_debit",
+        "payto"
+      ],
+      "description": "Vendor settlement mechanism. Non-manual methods (autopay, direct_debit, payto) credit the configured payer or match outgoing House Bank debits instead of prompting duplicate vendor payment."
+    },
+    "extraction_tier": {
+      "type": "string",
+      "enum": [
+        "template",
+        "qr_deterministic",
+        "local_llm",
+        "cloud_llm",
+        "manual"
+      ],
+      "description": "Pipeline Stage 3 extraction tier that produced this bill record."
+    },
+    "confidence_score": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "description": "Composite extraction and Stage 4 validation confidence score bounded in [0.0, 1.0]."
+    },
+    "validation_status": {
+      "type": "string",
+      "enum": [
+        "PASS",
+        "WARN",
+        "FAIL"
+      ],
+      "description": "Stage 4 invariant and anomaly validation outcome. Only PASS bills from opted-in trusted vendors may auto-approve; WARN and FAIL always route to the HITL review queue."
+    },
+    "payment_refs": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Normalized payment rail references extracted from the bill (AU BPAY, BSB/Account, PayID, EU IBAN/EPC QR, Swiss QRR).",
+      "properties": {
+        "bpay_biller_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{3,10}$",
+          "description": "Australian BPAY Biller Code (3-10 numeric digits per AusPayPlus; typically 4-6 digits)."
+        },
+        "bpay_crn": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{2,20}$",
+          "description": "Australian BPAY Customer Reference Number (2-20 numeric digits, whitespace stripped, embedding mandatory check digit)."
+        },
+        "bpay_crn_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "fixed",
+            "variable",
+            null
+          ],
+          "description": "Indicates whether the biller reuses a fixed account-level CRN or issues a variable per-invoice CRN."
+        },
+        "bsb": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{3}-?\\d{3}$",
+          "description": "Australian 6-digit Bank-State-Branch number (NNN-NNN or NNNNNN)."
+        },
+        "account_number": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4,16}$",
+          "description": "Numeric domestic bank account number (whitespace and hyphens stripped)."
+        },
+        "payid_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "email",
+            "phone",
+            "abn",
+            "org_id",
+            null
+          ],
+          "description": "Australian NPP PayID identifier type."
+        },
+        "payid_value": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 3,
+          "maxLength": 256,
+          "description": "Australian NPP PayID identifier value corresponding to payid_type."
+        },
+        "iban": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Z]{2}\\d{2}[A-Z0-9]{11,30}$",
+          "description": "Normalized ISO 13616 IBAN (uppercase, whitespace stripped; Stage 4 verifies ISO 7064 Mod-97-10 checksum and Swiss QR-IBAN range 30000-31999)."
+        },
+        "epc_qr_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "European EPC069-12 v3.1 GiroCode structured ISO 11649 RF reference (<= 25 chars) or unstructured remittance text (<= 140 chars)."
+        },
+        "qrr_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{27}$",
+          "description": "Swiss QR-bill (SPS 2.0) 27-digit numeric QRR reference (whitespace stripped; Stage 4 verifies recursive mod-10 check digit)."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "bpay_crn": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "bpay_crn"
+            ]
+          },
+          "then": {
+            "required": [
+              "bpay_crn_type",
+              "bpay_biller_code"
+            ],
+            "properties": {
+              "bpay_crn_type": {
+                "type": "string"
+              },
+              "bpay_biller_code": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "bpay_crn_type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "bpay_crn_type"
+            ]
+          },
+          "then": {
+            "required": [
+              "bpay_crn",
+              "bpay_biller_code"
+            ],
+            "properties": {
+              "bpay_crn": {
+                "type": "string"
+              },
+              "bpay_biller_code": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "payid_type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "payid_type"
+            ]
+          },
+          "then": {
+            "required": [
+              "payid_value"
+            ],
+            "properties": {
+              "payid_value": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "payid_value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "payid_value"
+            ]
+          },
+          "then": {
+            "required": [
+              "payid_type"
+            ],
+            "properties": {
+              "payid_type": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "bsb": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "bsb"
+            ]
+          },
+          "then": {
+            "required": [
+              "account_number"
+            ],
+            "properties": {
+              "account_number": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "utility_identifiers": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "description": "Optional utility supply-point and billing account identifiers.",
+      "properties": {
+        "nmi": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Z0-9]{10,11}$",
+          "description": "Australian NEM National Metering Identifier for electricity (10 uppercase alphanumeric characters + optional 11th checksum digit)."
+        },
+        "mirn_dpi": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Z0-9]{10,11}$",
+          "description": "Australian gas Meter Installation Registration Number (MIRN: VIC/QLD/SA/WA) or Delivery Point Identifier (DPI: NSW/ACT), 10-11 characters."
+        },
+        "account_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Vendor customer or account identifier (also used for embedded-network apartments without an individual NMI)."
+        },
+        "invoice_number": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Vendor tax invoice or statement number used for Stage 4 semantic deduplication and amended-bill linking."
+        }
+      }
+    },
+    "usage": {
+      "description": "Optional metered physical consumption quantity and unit. Must be either null or an object with both non-null quantity and unit.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "quantity",
+            "unit"
+          ],
+          "properties": {
+            "quantity": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Metered physical consumption quantity (non-currency physical measurement)."
+            },
+            "unit": {
+              "type": "string",
+              "enum": [
+                "kWh",
+                "MJ",
+                "kL",
+                "L",
+                "GB"
+              ],
+              "description": "Physical consumption unit."
+            }
+          }
+        }
+      ]
+    },
+    "line_items": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "Optional itemized supply, usage, solar feed-in, discount, rebate, fee, and tax rows extracted from invoice tables.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "description",
+          "charge_type",
+          "amount_cents"
+        ],
+        "properties": {
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "charge_type": {
+            "type": "string",
+            "enum": [
+              "supply_charge",
+              "usage_charge",
+              "solar_feed_in",
+              "discount",
+              "rebate",
+              "fee",
+              "tax",
+              "other"
+            ]
+          },
+          "quantity": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 32
+          },
+          "amount_cents": {
+            "$ref": "#/$defs/int64Signed"
+          },
+          "gst_applicable": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allocation_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "house_split",
+              "subset_split",
+              "personal_excluded",
+              null
+            ],
+            "default": "house_split",
+            "description": "Optional per-line-item split mode for itemized receipts (house_split, subset_split, or personal_excluded)."
+          },
+          "assigned_resident_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Specific resident IDs assigned to this line item when allocation_mode is subset_split."
+          },
+          "split_rule": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true,
+            "description": "Optional line-level split weights or strategy override."
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "allocation_mode": {
+                  "const": "subset_split"
+                }
+              },
+              "required": [
+                "allocation_mode"
+              ]
+            },
+            "then": {
+              "required": [
+                "assigned_resident_ids"
+              ],
+              "properties": {
+                "assigned_resident_ids": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "anomalies": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "Optional Stage 4 validation warnings, errors, and accounting alerts surfaced in the HITL review queue.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "severity",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "ARREARS_CARRIED_OVER",
+              "PAYMENT_NOT_CREDITED",
+              "AMOUNT_SPIKE",
+              "AMOUNT_DROP",
+              "ESTIMATED_METER_READ",
+              "VARIABLE_CRN_CHANGED",
+              "ACCOUNTING_INVARIANT_MISMATCH",
+              "TAX_RATE_MISMATCH",
+              "AMENDED_BILL_DETECTED",
+              "OVERLAPPING_PERIOD",
+              "ZERO_OR_CREDIT_BILL",
+              "MISSING_PERIOD_DATES",
+              "DATE_CHRONOLOGY_ERROR",
+              "OCR_LOW_CONFIDENCE"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warn",
+              "error"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        }
+      }
+    },
+    "supersedes_invoice_number": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Original invoice_number superseded when this document is an amended or re-issued tax invoice."
+    },
+    "is_credit_note": {
+      "type": "boolean",
+      "default": false,
+      "description": "True when the statement represents a net credit balance or standalone credit note (e.g., solar feed-in tariff credit)."
+    },
+    "tax_rate_bps": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 10000,
+      "description": "Effective tax rate in integer basis points (e.g., 1000 = 10.00% AU GST, 0 = GST-free AU water/council rates, 1900 = 19.00% DE VAT)."
+    },
+    "field_confidences": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Optional per-field confidence provenance map (0.0 to 1.0).",
+      "additionalProperties": {
+        "type": "number",
+        "minimum": 0.0,
+        "maximum": 1.0
+      }
+    },
+    "source_metadata": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "description": "Optional ingestion and extraction provenance metadata.",
+      "properties": {
+        "email_message_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "attachment_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "template_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "ocr_engine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "none",
+            "tesseract",
+            "rapidocr",
+            null
+          ]
+        },
+        "qr_format": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "none",
+            "epc_qr",
+            "swiss_qr_bill",
+            null
+          ]
+        },
+        "pii_redacted": {
+          "type": "boolean"
+        }
+      }
+    },
+    "fx_metadata": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "description": "Optional integer-rational FX conversion metadata for foreign-currency bills.",
+      "properties": {
+        "base_currency": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 3,
+          "pattern": "^[A-Z]{3}$"
+        },
+        "fx_numerator": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "fx_denominator": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "fx_source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "rba_reference",
+            "card_settlement",
+            "manual_override",
+            "same_currency",
+            null
+          ]
+        },
+        "fx_fee_cents": {
+          "$ref": "#/$defs/int64NonNegative"
+        }
+      }
+    },
+    "notes": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 1000,
+      "description": "Optional human-readable extraction or reviewer note."
+    }
+  },
+  "examples": [
+    {
+      "schema_version": "1.0.0",
+      "vendor_name": "Origin Energy",
+      "category": "electricity",
+      "currency": "AUD",
+      "issue_date": "2026-04-15",
+      "due_date": "2026-05-06",
+      "period_start": "2026-01-14",
+      "period_end": "2026-04-13",
+      "new_charges_cents": 42900,
+      "previous_balance_cents": 0,
+      "payments_received_cents": 0,
+      "adjustments_credits_cents": 0,
+      "tax_cents": 3900,
+      "total_amount_due_cents": 42900,
+      "meter_read_type": "actual",
+      "payment_method": "manual",
+      "extraction_tier": "template",
+      "confidence_score": 0.99,
+      "validation_status": "PASS",
+      "payment_refs": {
+        "bpay_biller_code": "14639",
+        "bpay_crn": "100482910492",
+        "bpay_crn_type": "fixed"
+      },
+      "utility_identifiers": {
+        "nmi": "41023456789",
+        "account_ref": "1004829104",
+        "invoice_number": "INV-2026-041982"
+      },
+      "usage": {
+        "quantity": 1248.5,
+        "unit": "kWh"
+      },
+      "tax_rate_bps": 1000,
+      "is_credit_note": false,
+      "source_metadata": {
+        "template_id": "au_origin_energy_electricity_v1",
+        "ocr_engine": "none",
+        "qr_format": "none",
+        "pii_redacted": false
+      }
+    },
+    {
+      "schema_version": "1.0.0",
+      "vendor_name": "Sydney Water",
+      "category": "water",
+      "currency": "AUD",
+      "issue_date": "2026-04-20",
+      "due_date": "2026-05-18",
+      "period_start": "2026-01-20",
+      "period_end": "2026-04-19",
+      "new_charges_cents": 19460,
+      "previous_balance_cents": 0,
+      "payments_received_cents": 0,
+      "adjustments_credits_cents": 0,
+      "tax_cents": 0,
+      "total_amount_due_cents": 19460,
+      "meter_read_type": "actual",
+      "payment_method": "manual",
+      "extraction_tier": "template",
+      "confidence_score": 0.97,
+      "validation_status": "PASS",
+      "payment_refs": {
+        "bpay_biller_code": "5033",
+        "bpay_crn": "948271004519",
+        "bpay_crn_type": "variable"
+      },
+      "utility_identifiers": {
+        "account_ref": "77841029",
+        "invoice_number": "SW-2026-Q1-8821"
+      },
+      "usage": {
+        "quantity": 42.6,
+        "unit": "kL"
+      },
+      "tax_rate_bps": 0,
+      "is_credit_note": false
+    }
+  ]
+}
