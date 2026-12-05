@@ -147,7 +147,7 @@ class MqttDiscoveryBridge:
             "name": "ShareHouse Hub",
             "manufacturer": "ShareHouse",
             "model": "ShareHouse HA App",
-            "sw_version": "1.0.1",
+            "sw_version": "1.0.2",
             "configuration_url": "homeassistant://hassio/ingress/d49a5b82_sharehouse",
         }
 

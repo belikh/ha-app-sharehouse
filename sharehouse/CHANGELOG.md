@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+
+- Fix AppArmor `/init rix,` rule (plus S6-Overlay v3 `/run/` write, `/usr/lib/bashio/** rix`, `/share/` directory traversal, and `*_sharehouse` signal peer) so Home Assistant Supervisor can launch `/bin/sh /init` cleanly in enforce mode.
+- Add live kernel AppArmor enforce-mode verification (`d49a5b82_sharehouse`) to the container CI smoke test.
+
 ## 1.0.1
 
 - Build multi-arch `frontend-builder` stage natively on `$BUILDPLATFORM` to eliminate QEMU `linux/arm64` emulation hangs during container builds.

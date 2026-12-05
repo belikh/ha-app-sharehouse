@@ -202,15 +202,41 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Run constrained 512m S6 container smoke test
+      - name: Run constrained 512m S6 container smoke test (live AppArmor enforce)
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apparmor
+
           DATA_DIR="$(mktemp -d)"
           CONFIG_DIR="$(mktemp -d)"
           SHARE_DIR="$(mktemp -d)"
+          AA_PROFILE="$(mktemp)"
+          sed 's/^profile sharehouse /profile d49a5b82_sharehouse /' sharehouse/apparmor.txt > "$AA_PROFILE"
+          sudo apparmor_parser -r -W "$AA_PROFILE"
+
+          cat <<'EOF' > "$DATA_DIR/options.json"
+          {
+            "log_level": "info",
+            "default_currency": "AUD",
+            "timezone": "Australia/Sydney",
+            "mqtt_discovery_enabled": false,
+            "external_portal_enabled": false,
+            "max_upload_mb": 25,
+            "ocr_engine": "tesseract",
+            "ocr_max_dpi": 300,
+            "raw_artifact_retention": "90d",
+            "bank_import_watch_enabled": true
+          }
+          EOF
+          sudo chown root:root "$DATA_DIR/options.json"
+          sudo chmod 0600 "$DATA_DIR/options.json"
+
           cleanup() {
             docker rm -f sh-smoke >/dev/null 2>&1 || true
             docker network rm sh-smoke-net >/dev/null 2>&1 || true
+            sudo apparmor_parser -R "$AA_PROFILE" >/dev/null 2>&1 || true
+            rm -f "$AA_PROFILE" || true
             sudo rm -rf "$DATA_DIR" "$CONFIG_DIR" "$SHARE_DIR" || rm -rf "$DATA_DIR" "$CONFIG_DIR" "$SHARE_DIR" || true
           }
           trap cleanup EXIT
@@ -222,6 +248,7 @@ jobs:
             --ip 172.30.32.10 \
             --memory=512m \
             --memory-swap=512m \
+            --security-opt apparmor=d49a5b82_sharehouse \
             --tmpfs /tmp:rw,noexec,nosuid,size=64m \
             -v "$DATA_DIR:/data" \
             -v "$CONFIG_DIR:/config" \
@@ -245,6 +272,8 @@ jobs:
           if [ "$ready" -ne 1 ]; then
             echo "Container failed health check; logs:" >&2
             docker logs sh-smoke >&2 || true
+            echo "Kernel AppArmor DENIED events:" >&2
+            sudo dmesg | grep -F 'apparmor="DENIED"' | grep -F 'd49a5b82_sharehouse' >&2 || true
             exit 1
           fi
 
@@ -258,6 +287,10 @@ jobs:
               assert exc.code == 403, f"Expected HTTP 403, got {exc.code}"
           print("Verified :8099 rejects non-172.30.32.2 with HTTP 403.")
           '
+
+          # Verify PDF/OCR binaries run under AppArmor enforce profile
+          docker exec sh-smoke s6-setuidgid sharehouse tesseract --version >/dev/null
+          docker exec sh-smoke s6-setuidgid sharehouse qpdf --version >/dev/null
 
           # Verify non-root UID 1000, zero effective capabilities, and idle RSS <= 120 MB
           docker exec sh-smoke /opt/venv/bin/python -c '
@@ -288,3 +321,11 @@ jobs:
           assert rss_kb <= 122880, f"Idle RSS {rss_kb} kB exceeds 120 MB (122880 kB)"
           print(f"Verified UID={uids[0]} CapEff={cap_eff} VmRSS={rss_kb} kB")
           '
+
+          DENIALS="$(sudo dmesg | grep -F 'apparmor="DENIED"' | grep -F 'd49a5b82_sharehouse' || true)"
+          if [ -n "$DENIALS" ]; then
+            echo "Unexpected AppArmor denials detected:" >&2
+            printf '%s\n' "$DENIALS" >&2
+            exit 1
+          fi
+          echo "Verified 0 kernel AppArmor DENIED events under d49a5b82_sharehouse enforce profile."

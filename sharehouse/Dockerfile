@@ -12,7 +12,7 @@ FROM ghcr.io/home-assistant/base:3.24
 
 ARG BUILD_ARCH
 ARG TARGETARCH
-ARG BUILD_VERSION="1.0.1"
+ARG BUILD_VERSION="1.0.2"
 
 LABEL \
     io.hass.name="ShareHouse" \
