@@ -240,8 +240,8 @@ export function GmailOAuthConnectPanel({
         <div
           className="rounded p-2.5 text-xs space-y-1"
           style={{
-            backgroundColor: connectedResult.testing_mode_warning ? 'var(--sh-warn-soft, #fef3c7)' : 'var(--sh-success-soft)',
-            color: connectedResult.testing_mode_warning ? 'var(--sh-warn, #92400e)' : 'var(--sh-success)',
+            backgroundColor: connectedResult.testing_mode_warning ? 'var(--sh-warn-soft)' : 'var(--sh-success-soft)',
+            color: connectedResult.testing_mode_warning ? 'var(--sh-warn)' : 'var(--sh-success)',
           }}
         >
           <div className="font-semibold flex items-center gap-1.5">

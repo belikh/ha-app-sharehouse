@@ -152,7 +152,7 @@ export function SuppliesPage({ me, house }: SuppliesPageProps) {
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-bold sh-glow-text">Shared Supplies & Shopping List</h1>
+          <h1 className="text-2xl font-bold">Shared Supplies & Shopping List</h1>
           <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
             Synced with HA <code className="font-mono">todo.*</code> · 1-tap Bought It split · Offline outbox ready
           </p>

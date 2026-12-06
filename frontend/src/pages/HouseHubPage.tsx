@@ -48,6 +48,10 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
   const [tickets, setTickets] = useState<MaintenanceTicket[]>([]);
   const [assets, setAssets] = useState<HouseholdAsset[]>([]);
   const [rules, setRules] = useState<HouseRulesDocument | null>(null);
+  const [rulesHistory, setRulesHistory] = useState<Array<{ version: number; title: string; published_at?: string }>>([]);
+  const [showRulesHistory, setShowRulesHistory] = useState(false);
+  const [ticketNotes, setTicketNotes] = useState<Record<string, string>>({});
+  const [assetServiceNote, setAssetServiceNote] = useState<Record<string, string>>({});
   const [sensors, setSensors] = useState<SensorTransparencyResponse | null>(null);
   const [myPrivacy, setMyPrivacy] = useState<ResidentPrivacySettings | null>(null);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
@@ -227,7 +231,7 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
       <ErrorBanner message={error} />
 
       <div>
-        <h1 className="text-2xl font-bold sh-glow-text">House Hub & Governance</h1>
+        <h1 className="text-2xl font-bold">House Hub & Governance</h1>
         <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
           Shared calendar · Anonymous/named polls · Maintenance packets · Symmetric sensor & audit transparency
         </p>
@@ -281,11 +285,30 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
             <div className="sh-card p-4 space-y-2">
               <h3 className="text-sm font-semibold">Upcoming Events ({events.length})</h3>
               {events.map((ev) => (
-                <div key={ev.id} className="p-2 rounded text-xs" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
-                  <div className="font-semibold">{ev.title}</div>
-                  <div style={{ color: 'var(--sh-text-muted)' }}>
-                    {formatShortDate(ev.starts_at)} · {ev.event_type}
+                <div key={ev.id} className="p-2 rounded text-xs flex items-center justify-between gap-2" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+                  <div>
+                    <div className="font-semibold">{ev.title}</div>
+                    <div style={{ color: 'var(--sh-text-muted)' }}>
+                      {formatShortDate(ev.starts_at)} · {ev.event_type}
+                    </div>
                   </div>
+                  {!isGuest && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setError(null);
+                        try {
+                          await apiFetch(`/api/v1/calendar/events/${encodeURIComponent(ev.id)}`, { method: 'DELETE' });
+                          await loadTab();
+                        } catch (err: unknown) {
+                          setError(err instanceof Error ? err.message : 'Failed to delete event.');
+                        }
+                      }}
+                      className="sh-btn-secondary px-2 py-1 text-[11px]"
+                    >
+                      Delete
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -355,9 +378,28 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
               </form>
             )}
             {announcements.map((a) => (
-              <div key={a.id} className="p-2.5 rounded text-xs" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
-                <div className="font-semibold">{a.title}</div>
-                <div className="mt-0.5">{a.body_markdown}</div>
+              <div key={a.id} className="p-2.5 rounded text-xs flex items-start justify-between gap-2" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+                <div>
+                  <div className="font-semibold">{a.title}</div>
+                  <div className="mt-0.5">{a.body_markdown}</div>
+                </div>
+                {me.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setError(null);
+                      try {
+                        await apiFetch(`/api/v1/announcements/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
+                        await loadTab();
+                      } catch (err: unknown) {
+                        setError(err instanceof Error ? err.message : 'Failed to delete notice.');
+                      }
+                    }}
+                    className="sh-btn-secondary px-2 py-1 text-[11px] shrink-0"
+                  >
+                    Delete
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -367,9 +409,28 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
               <h2 className="text-sm font-semibold">Household Polls ({polls.length})</h2>
               {polls.map((poll) => (
                 <div key={poll.id} className="p-3 rounded space-y-2 border" style={{ borderColor: 'var(--sh-border)' }}>
-                  <div className="flex justify-between text-sm font-semibold">
+                  <div className="flex justify-between items-center text-sm font-semibold gap-2">
                     <span>{poll.title}</span>
-                    <span className="text-[11px] font-mono">{poll.ballot_type} · {poll.status}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-mono">{poll.ballot_type} · {poll.status}</span>
+                      {me.role === 'admin' && poll.status === 'OPEN' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setError(null);
+                            try {
+                              await apiFetch(`/api/v1/polls/${encodeURIComponent(poll.id)}/close`, { method: 'POST' });
+                              await loadTab();
+                            } catch (err: unknown) {
+                              setError(err instanceof Error ? err.message : 'Failed to close poll.');
+                            }
+                          }}
+                          className="sh-btn-secondary px-2 py-0.5 text-[11px]"
+                        >
+                          Close Poll
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="space-y-1">
                     {poll.options.map((opt) => (
@@ -414,22 +475,53 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
           </form>
           <div className="space-y-2">
             {tickets.map((t) => (
-              <div key={t.id} className="p-3 rounded flex flex-wrap items-center justify-between gap-2 text-xs" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
-                <div>
-                  <div className="font-semibold text-sm">{t.title}</div>
-                  <div style={{ color: 'var(--sh-text-muted)' }}>
-                    {t.location} · {t.severity} · {t.status}
+              <div key={t.id} className="p-3 rounded space-y-2 text-xs" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-sm">{t.title}</div>
+                    <div style={{ color: 'var(--sh-text-muted)' }}>
+                      {t.location} · {t.severity} · {t.status}
+                    </div>
                   </div>
+                  {me.role === 'admin' && (
+                    <button
+                      type="button"
+                      onClick={() => downloadLandlordPacket(t.id)}
+                      className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Landlord Escalation PDF
+                    </button>
+                  )}
                 </div>
-                {me.role === 'admin' && (
+                <div className="flex gap-2">
+                  <input
+                    className="sh-input text-xs flex-1"
+                    placeholder="Add timeline note..."
+                    value={ticketNotes[t.id] ?? ''}
+                    onChange={(e) => setTicketNotes((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                  />
                   <button
                     type="button"
-                    onClick={() => downloadLandlordPacket(t.id)}
-                    className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+                    onClick={async () => {
+                      const note = (ticketNotes[t.id] ?? '').trim();
+                      if (!note) return;
+                      setError(null);
+                      try {
+                        await apiFetch(`/api/v1/maintenance/${encodeURIComponent(t.id)}/entries`, {
+                          method: 'POST',
+                          body: { body: note, entry_type: 'note' },
+                        });
+                        setTicketNotes((prev) => ({ ...prev, [t.id]: '' }));
+                        await loadTab();
+                      } catch (err: unknown) {
+                        setError(err instanceof Error ? err.message : 'Failed to add maintenance note.');
+                      }
+                    }}
+                    className="sh-btn-secondary px-2.5 py-1 text-xs"
                   >
-                    <Download className="h-3.5 w-3.5" /> Landlord Escalation PDF
+                    Add Note
                   </button>
-                )}
+                </div>
               </div>
             ))}
           </div>
@@ -450,21 +542,52 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
                 <pre className="text-xs whitespace-pre-wrap p-2.5 rounded" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
                   {rules.body_markdown}
                 </pre>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setError(null);
-                    try {
-                      await apiFetch('/api/v1/house-rules/acknowledge', { method: 'POST' });
-                      await loadTab();
-                    } catch (err: unknown) {
-                      setError(err instanceof Error ? err.message : 'Failed to acknowledge rules.');
-                    }
-                  }}
-                  className="sh-btn-primary px-3 py-1.5 text-xs"
-                >
-                  Acknowledge Rules ({rules.acknowledgements.length} signed)
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setError(null);
+                      try {
+                        await apiFetch('/api/v1/house-rules/acknowledge', { method: 'POST' });
+                        await loadTab();
+                      } catch (err: unknown) {
+                        setError(err instanceof Error ? err.message : 'Failed to acknowledge rules.');
+                      }
+                    }}
+                    className="sh-btn-primary px-3 py-1.5 text-xs"
+                  >
+                    Acknowledge Rules ({rules.acknowledgements.length} signed)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (showRulesHistory) {
+                        setShowRulesHistory(false);
+                        return;
+                      }
+                      setError(null);
+                      try {
+                        const hist = await apiFetch<typeof rulesHistory>('/api/v1/house-rules/history');
+                        setRulesHistory(hist);
+                        setShowRulesHistory(true);
+                      } catch (err: unknown) {
+                        setError(err instanceof Error ? err.message : 'Failed to load rules history.');
+                      }
+                    }}
+                    className="sh-btn-secondary px-3 py-1.5 text-xs"
+                  >
+                    {showRulesHistory ? 'Hide History' : 'Version History'}
+                  </button>
+                </div>
+                {showRulesHistory && rulesHistory.length > 0 && (
+                  <div className="space-y-1 pt-1">
+                    {rulesHistory.map((h) => (
+                      <div key={h.version} className="text-[11px] font-mono p-1.5 rounded" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+                        v{h.version}: {h.title}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -473,10 +596,62 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
             <div className="sh-card p-4 space-y-2">
               <h2 className="text-sm font-semibold">Asset & Warranty Vault ({assets.length})</h2>
               {assets.map((a) => (
-                <div key={a.id} className="p-2.5 rounded text-xs" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
-                  <div className="font-semibold">{a.name} ({a.ownership_scope})</div>
-                  <div style={{ color: 'var(--sh-text-muted)' }}>
-                    Borrowing: {a.borrowing_policy} · Location: {a.location || 'Common'}
+                <div key={a.id} className="p-2.5 rounded text-xs space-y-1.5" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold">{a.name} ({a.ownership_scope})</div>
+                      <div style={{ color: 'var(--sh-text-muted)' }}>
+                        Borrowing: {a.borrowing_policy} · Location: {a.location || 'Common'}
+                      </div>
+                    </div>
+                    {me.role === 'admin' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setError(null);
+                          try {
+                            await apiFetch(`/api/v1/assets/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
+                            await loadTab();
+                          } catch (err: unknown) {
+                            setError(err instanceof Error ? err.message : 'Failed to delete asset.');
+                          }
+                        }}
+                        className="sh-btn-secondary px-2 py-1 text-[11px]"
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      className="sh-input text-xs flex-1"
+                      placeholder="Log service / warranty note..."
+                      value={assetServiceNote[a.id] ?? ''}
+                      onChange={(e) => setAssetServiceNote((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const summary = (assetServiceNote[a.id] ?? '').trim();
+                        if (!summary) return;
+                        setError(null);
+                        try {
+                          await apiFetch(`/api/v1/assets/${encodeURIComponent(a.id)}/service-logs`, {
+                            method: 'POST',
+                            body: {
+                              service_date: new Date().toISOString().slice(0, 10),
+                              summary,
+                            },
+                          });
+                          setAssetServiceNote((prev) => ({ ...prev, [a.id]: '' }));
+                        } catch (err: unknown) {
+                          setError(err instanceof Error ? err.message : 'Failed to add service log.');
+                        }
+                      }}
+                      className="sh-btn-secondary px-2 py-1 text-[11px]"
+                    >
+                      Log Service
+                    </button>
                   </div>
                 </div>
               ))}

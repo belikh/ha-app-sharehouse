@@ -3,7 +3,6 @@ import { Calendar, Check, Lock, Plus, ShoppingCart, Trash2 } from 'lucide-react'
 import { apiFetch } from '../lib/ingress';
 import { formatMinorUnits, formatShortDate } from '../lib/format';
 import type { KioskSummaryResponse } from '../lib/types';
-import { VaultBoyStatus } from '../components/VaultBoyStatus';
 import { ErrorBanner } from '../components/ErrorBanner';
 
 export function KioskPage() {
@@ -92,14 +91,13 @@ export function KioskPage() {
   };
 
   return (
-    <div className="min-h-screen p-6 space-y-5 sh-crt-flicker" style={{ backgroundColor: 'var(--sh-bg)' }}>
-      <div className="sh-crt-scanlines" aria-hidden="true" />
+    <div className="min-h-screen p-6 space-y-5" style={{ backgroundColor: 'var(--jp-bg)' }}>
       <ErrorBanner message={error} />
 
       {/* Header with Visible Privacy Lock Indicator */}
       <header className="sh-card p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <h1 className="text-2xl font-bold sh-glow-text">
+          <h1 className="text-2xl font-bold">
             {summary?.house_name ?? 'ShareHouse'} · Kitchen Wall Kiosk
           </h1>
           <span
@@ -111,7 +109,6 @@ export function KioskPage() {
           </span>
         </div>
         <div className="flex items-center gap-3">
-          <VaultBoyStatus mood="privacy_lock" size={44} />
           {!summary && (
             <form onSubmit={connectKioskToken} className="flex items-center gap-2">
               <input

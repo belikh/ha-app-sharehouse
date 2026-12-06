@@ -22,7 +22,6 @@ import type {
   VaultSecretMetadata,
   VendorProfile,
 } from '../lib/types';
-import { VaultBoyStatus } from '../components/VaultBoyStatus';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { GmailOAuthConnectPanel } from '../components/GmailOAuthConnectPanel';
 
@@ -68,6 +67,7 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
   const [newImapAddr, setNewImapAddr] = useState('');
   const [newImapPass, setNewImapPass] = useState('');
   const [reauthAccountId, setReauthAccountId] = useState<string | null>(null);
+  const [deviceCodeInfo, setDeviceCodeInfo] = useState<{ accountId: string; user_code: string; verification_uri: string } | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -203,32 +203,28 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
       )}
 
       <div>
-        <h1 className="text-2xl font-bold sh-glow-text">Settings, Vault & Invites</h1>
+        <h1 className="text-2xl font-bold">Settings, Vault & Invites</h1>
         <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
           {sysInfo ? `v${sysInfo.version} · Backup: ${sysInfo.backup_mode} · Portal :8098 ${sysInfo.external_portal_enabled ? 'Enabled' : 'Disabled'}` : 'Admin configuration'}
         </p>
       </div>
 
-      {/* Theme Selector (Calm Default vs Opt-In Pip-Boy Mark IV) */}
+      {/* Theme Selector (Jupiter Design System Light / Dark) */}
       <div className="sh-card p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold flex items-center gap-2">
-              <Palette className="h-4 w-4" />
-              Interface Theme (Per-Device Preference)
-            </h2>
-            <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
-              Switch cleanly between the calm peer-household default and Fallout Pip-Boy Mark IV CRT modes without resetting forms.
-            </p>
-          </div>
-          <VaultBoyStatus mood="settled" label="MARK IV THEME PREVIEW" size={48} forceShow />
+        <div>
+          <h2 className="text-sm font-semibold flex items-center gap-2">
+            <Palette className="h-4 w-4" />
+            Interface Theme (Per-Device Preference)
+          </h2>
+          <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+            Switch between Jupiter Light and Dark themes without resetting forms.
+          </p>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {(
             [
-              ['calm', 'Calm Household (Default)', 'Clean light surfaces & teal accent'],
-              ['pipboy-green', 'Pip-Boy Mark IV (Green)', 'Phosphor Green #1aff1a + CRT scanlines'],
-              ['pipboy-amber', 'Pip-Boy Mark IV (Amber)', 'Warm Amber #ffb642 + CRT scanlines'],
+              ['light', 'Light (Default)', 'Clean paper surfaces & Jupiter purple accent'],
+              ['dark', 'Dark', 'Low-glare dark surfaces & accessible contrast'],
             ] as Array<[ShareHouseTheme, string, string]>
           ).map(([id, title, desc]) => (
             <button
@@ -366,6 +362,78 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
         {createdInvite && (
           <div className="p-2.5 rounded text-xs font-mono break-all" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
             Claim Path: {createdInvite.claim_url}
+          </div>
+        )}
+        {residents.length > 0 && (
+          <div className="space-y-1.5 pt-2 border-t" style={{ borderColor: 'var(--sh-border)' }}>
+            {residents.map((r) => (
+              <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 p-2 rounded text-xs" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+                <div>
+                  <span className="font-semibold">{r.display_name}</span>
+                  <span className="ml-2 font-mono text-[11px]" style={{ color: 'var(--sh-text-muted)' }}>
+                    {r.role} · {r.is_active ? 'active' : 'inactive'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setError(null);
+                      try {
+                        const { blob } = await apiFetchBlob(`/api/v1/residents/${encodeURIComponent(r.id)}/onboarding-pack`);
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `${r.display_name.toLowerCase().replace(/\s+/g, '-')}-onboarding-pack.pdf`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      } catch (err: unknown) {
+                        setError(err instanceof Error ? err.message : 'Failed to download onboarding pack.');
+                      }
+                    }}
+                    className="sh-btn-secondary px-2 py-1 text-[11px]"
+                  >
+                    Onboarding Pack
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setError(null);
+                      try {
+                        await apiFetch(`/api/v1/auth/sessions/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+                        setNotice(`Revoked portal sessions for ${r.display_name}.`);
+                      } catch (err: unknown) {
+                        setError(err instanceof Error ? err.message : 'Failed to revoke sessions.');
+                      }
+                    }}
+                    className="sh-btn-secondary px-2 py-1 text-[11px]"
+                  >
+                    Revoke Sessions
+                  </button>
+                  {r.is_active && r.id !== me.resident_id && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setError(null);
+                        try {
+                          await apiFetch(`/api/v1/residents/${encodeURIComponent(r.id)}/offboard`, {
+                            method: 'POST',
+                            body: { move_out_date: new Date().toISOString().slice(0, 10) },
+                          });
+                          setNotice(`Offboarded ${r.display_name} to former_tenant.`);
+                          await loadSettings();
+                        } catch (err: unknown) {
+                          setError(err instanceof Error ? err.message : 'Failed to offboard resident.');
+                        }
+                      }}
+                      className="sh-btn-secondary px-2 py-1 text-[11px]"
+                    >
+                      Offboard
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>
@@ -509,6 +577,26 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
                       <KeyRound className="h-3 w-3" /> {reauthAccountId === acc.id ? 'Hide OAuth' : 'Connect / Re-auth OAuth'}
                     </button>
                   )}
+                  {acc.channel_type === 'ms_graph_device_code' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setError(null);
+                        try {
+                          const dc = await apiFetch<{ user_code: string; verification_uri: string }>(
+                            `/api/v1/email/accounts/${encodeURIComponent(acc.id)}/device-code/start`,
+                            { method: 'POST', body: {} }
+                          );
+                          setDeviceCodeInfo({ accountId: acc.id, ...dc });
+                        } catch (err: unknown) {
+                          setError(err instanceof Error ? err.message : 'Device code start failed.');
+                        }
+                      }}
+                      className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+                    >
+                      <KeyRound className="h-3 w-3" /> Device Code
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={async () => {
@@ -525,6 +613,26 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
                   >
                     <RefreshCw className="h-3 w-3" /> Sync
                   </button>
+                  {acc.channel_type === 'ms_graph_device_code' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setError(null);
+                        try {
+                          const dc = await apiFetch<{ user_code: string; verification_uri: string }>(
+                            `/api/v1/email/accounts/${encodeURIComponent(acc.id)}/device-code/start`,
+                            { method: 'POST', body: {} }
+                          );
+                          setDeviceCodeInfo({ accountId: acc.id, ...dc });
+                        } catch (err: unknown) {
+                          setError(err instanceof Error ? err.message : 'Device code start failed.');
+                        }
+                      }}
+                      className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+                    >
+                      <KeyRound className="h-3 w-3" /> Device Code
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={async () => {
@@ -544,6 +652,36 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
                   </button>
                 </div>
               </div>
+              {deviceCodeInfo && deviceCodeInfo.accountId === acc.id && (
+                <div className="p-2 rounded border space-y-1.5" style={{ borderColor: 'var(--sh-border)' }}>
+                  <div>
+                    Enter code <strong className="font-mono">{deviceCodeInfo.user_code}</strong> at{' '}
+                    <a href={deviceCodeInfo.verification_uri} target="_blank" rel="noreferrer" className="underline">
+                      {deviceCodeInfo.verification_uri}
+                    </a>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setError(null);
+                      try {
+                        await apiFetch(
+                          `/api/v1/email/accounts/${encodeURIComponent(acc.id)}/device-code/poll`,
+                          { method: 'POST', body: {} }
+                        );
+                        setDeviceCodeInfo(null);
+                        setNotice(`Microsoft Graph connected for ${acc.email_address}.`);
+                        await loadSettings();
+                      } catch (err: unknown) {
+                        setError(err instanceof Error ? err.message : 'Device code poll failed.');
+                      }
+                    }}
+                    className="sh-btn-primary px-2.5 py-1 text-xs"
+                  >
+                    Complete Sign-In
+                  </button>
+                </div>
+              )}
               {acc.channel_type === 'byo_gcp_gmail' && reauthAccountId === acc.id && (
                 <GmailOAuthConnectPanel
                   existingAccountId={acc.id}
@@ -566,9 +704,37 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
           <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
             Export an AES-256-GCM encrypted household archive excluding plaintext secrets.
           </p>
-          <button type="button" onClick={downloadArchive} className="sh-btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5">
-            <Download className="h-3.5 w-3.5" /> Export Encrypted Archive (.sharc)
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={downloadArchive} className="sh-btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5">
+              <Download className="h-3.5 w-3.5" /> Export Encrypted Archive (.sharc)
+            </button>
+            <label className="sh-btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer">
+              <span>Import Archive (.sharc)</span>
+              <input
+                type="file"
+                accept=".sharc,.json"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  setBusy(true);
+                  setError(null);
+                  try {
+                    const fd = new FormData();
+                    fd.append('file', file);
+                    await apiFetch('/api/v1/system/import-archive', { method: 'POST', body: fd });
+                    setNotice('Archive imported.');
+                    await loadSettings();
+                  } catch (err: unknown) {
+                    setError(err instanceof Error ? err.message : 'Archive import failed.');
+                  } finally {
+                    setBusy(false);
+                    e.target.value = '';
+                  }
+                }}
+              />
+            </label>
+          </div>
         </div>
       </div>
     </div>

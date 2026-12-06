@@ -16,6 +16,7 @@ dist/
 # Frontend / Node
 frontend/node_modules/
 frontend/dist/
+frontend/src/styles/vendor/
 
 # Local runtime / secrets / databases
 .env

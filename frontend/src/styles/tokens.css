@@ -1,159 +1,41 @@
-/* ShareHouse Centralized Design Tokens
- * Supports:
- * 1. Default "calm" peer-household theme (docs/02)
- * 2. Opt-in Fallout Pip-Boy Mark IV themes: "pipboy-green" (#1aff1a) & "pipboy-amber" (#ffb642)
+/* ShareHouse App-Local Token Aliases
+ * All visual design tokens inherit directly from Jupiter Design System (--jp-*).
  */
 
-:root,
-[data-theme='calm'] {
+:root {
   --sh-safe-top: env(safe-area-inset-top, 0px);
   --sh-safe-right: env(safe-area-inset-right, 0px);
   --sh-safe-bottom: env(safe-area-inset-bottom, 0px);
   --sh-safe-left: env(safe-area-inset-left, 0px);
 
-  --sh-bg: #f6f8f7;
-  --sh-bg-elevated: #ffffff;
-  --sh-surface: #ffffff;
-  --sh-surface-muted: #eef2f0;
-  --sh-border: #d7e0dc;
-  --sh-border-strong: #b8c7c1;
+  --sh-bg: var(--jp-bg);
+  --sh-bg-elevated: var(--jp-surface-raised);
+  --sh-surface: var(--jp-surface-raised);
+  --sh-surface-muted: var(--jp-surface);
+  --sh-border: var(--jp-border);
+  --sh-border-strong: var(--jp-border);
 
-  --sh-text: #14221d;
-  --sh-text-muted: #52665f;
-  --sh-accent: #0f766e;
-  --sh-accent-hover: #0d625b;
-  --sh-accent-fg: #ffffff;
-  --sh-accent-soft: #e6f4f1;
+  --sh-text: var(--jp-text);
+  --sh-text-muted: var(--jp-text-muted);
+  --sh-accent: var(--jp-accent);
+  --sh-accent-hover: var(--jp-accent);
+  --sh-accent-fg: var(--jp-on-accent);
+  --sh-accent-soft: var(--jp-surface);
 
-  --sh-success: #15803d;
-  --sh-success-soft: #dcfce7;
-  --sh-warn: #b45309;
-  --sh-warn-soft: #fef3c7;
-  --sh-danger: #b91c1c;
-  --sh-danger-soft: #fee2e2;
-  --sh-info: #0369a1;
-  --sh-info-soft: #e0f2fe;
+  --sh-success: var(--jp-ok);
+  --sh-success-soft: var(--jp-ok-bg);
+  --sh-warn: var(--jp-warn);
+  --sh-warn-soft: var(--jp-warn-bg);
+  --sh-danger: var(--jp-danger);
+  --sh-danger-soft: var(--jp-danger-bg);
+  --sh-info: var(--jp-info);
+  --sh-info-soft: var(--jp-info-bg);
 
-  --sh-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --sh-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --sh-font-sans: var(--jp-font-sans);
+  --sh-font-mono: var(--jp-font-mono);
 
-  --sh-radius-sm: 0.5rem;
-  --sh-radius: 0.75rem;
-  --sh-radius-lg: 1rem;
-  --sh-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --sh-scanline-opacity: 0;
-  --sh-crt-glow: none;
-  color-scheme: light;
-}
-
-[data-theme='pipboy-green'] {
-  --sh-bg: #071107;
-  --sh-bg-elevated: #0b190b;
-  --sh-surface: #0e200e;
-  --sh-surface-muted: #132913;
-  --sh-border: #1e4d1e;
-  --sh-border-strong: #1aff1a;
-
-  --sh-text: #1aff1a;
-  --sh-text-muted: #14b814;
-  --sh-accent: #1aff1a;
-  --sh-accent-hover: #4dff4d;
-  --sh-accent-fg: #041004;
-  --sh-accent-soft: rgba(26, 255, 26, 0.14);
-
-  --sh-success: #1aff1a;
-  --sh-success-soft: rgba(26, 255, 26, 0.15);
-  --sh-warn: #c7ff1a;
-  --sh-warn-soft: rgba(199, 255, 26, 0.14);
-  --sh-danger: #ff6b4a;
-  --sh-danger-soft: rgba(255, 107, 74, 0.16);
-  --sh-info: #4dffb8;
-  --sh-info-soft: rgba(77, 255, 184, 0.14);
-
-  --sh-font-sans: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sh-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-
-  --sh-radius-sm: 0.25rem;
-  --sh-radius: 0.375rem;
-  --sh-radius-lg: 0.5rem;
-  --sh-shadow: 0 0 14px rgba(26, 255, 26, 0.12);
-  --sh-scanline-opacity: 0.22;
-  --sh-crt-glow: 0 0 8px rgba(26, 255, 26, 0.35);
-  color-scheme: dark;
-}
-
-[data-theme='pipboy-amber'] {
-  --sh-bg: #120c04;
-  --sh-bg-elevated: #191106;
-  --sh-surface: #211708;
-  --sh-surface-muted: #2a1d0b;
-  --sh-border: #5c3f14;
-  --sh-border-strong: #ffb642;
-
-  --sh-text: #ffb642;
-  --sh-text-muted: #cc8b29;
-  --sh-accent: #ffb642;
-  --sh-accent-hover: #ffc96e;
-  --sh-accent-fg: #140c02;
-  --sh-accent-soft: rgba(255, 182, 66, 0.15);
-
-  --sh-success: #ffb642;
-  --sh-success-soft: rgba(255, 182, 66, 0.15);
-  --sh-warn: #ffd866;
-  --sh-warn-soft: rgba(255, 216, 102, 0.15);
-  --sh-danger: #ff6b4a;
-  --sh-danger-soft: rgba(255, 107, 74, 0.16);
-  --sh-info: #ffcf87;
-  --sh-info-soft: rgba(255, 207, 135, 0.14);
-
-  --sh-font-sans: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sh-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-
-  --sh-radius-sm: 0.25rem;
-  --sh-radius: 0.375rem;
-  --sh-radius-lg: 0.5rem;
-  --sh-shadow: 0 0 14px rgba(255, 182, 66, 0.14);
-  --sh-scanline-opacity: 0.22;
-  --sh-crt-glow: 0 0 8px rgba(255, 182, 66, 0.35);
-  color-scheme: dark;
-}
-
-/* Safe-area utility hooks for HA 2026.8 iframe & mobile standalone */
-.sh-header {
-  padding-top: var(--sh-safe-top, env(safe-area-inset-top, 0px));
-  padding-left: var(--sh-safe-left, env(safe-area-inset-left, 0px));
-  padding-right: var(--sh-safe-right, env(safe-area-inset-right, 0px));
-}
-
-.sh-bottom-nav {
-  padding-bottom: var(--sh-safe-bottom, env(safe-area-inset-bottom, 0px));
-}
-
-/* Subtle CRT scanline overlay (non-interactive, active only on Pip-Boy themes) */
-.sh-crt-scanlines {
-  pointer-events: none;
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  opacity: var(--sh-scanline-opacity, 0);
-  background: repeating-linear-gradient(
-    to bottom,
-    rgba(0, 0, 0, 0) 0px,
-    rgba(0, 0, 0, 0) 2px,
-    rgba(0, 0, 0, 0.32) 3px,
-    rgba(0, 0, 0, 0.32) 4px
-  );
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  [data-theme='pipboy-green'] .sh-crt-flicker,
-  [data-theme='pipboy-amber'] .sh-crt-flicker {
-    animation: sh-pip-flicker 6s infinite;
-  }
-}
-
-@keyframes sh-pip-flicker {
-  0%, 96%, 100% { opacity: 1; }
-  97% { opacity: 0.97; }
-  98% { opacity: 0.99; }
+  --sh-radius-sm: var(--jp-radius-sm);
+  --sh-radius: var(--jp-radius-md);
+  --sh-radius-lg: var(--jp-radius-md);
+  --sh-shadow: none;
 }

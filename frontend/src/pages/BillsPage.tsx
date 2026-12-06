@@ -47,6 +47,10 @@ export function BillsPage({ me, house }: BillsPageProps) {
   );
   const [commentBody, setCommentBody] = useState('');
   const [disputeReason, setDisputeReason] = useState('');
+  const [disputeResolution, setDisputeResolution] = useState<'dismiss' | 'amend_and_repost'>('dismiss');
+  const [disputeResolveMemo, setDisputeResolveMemo] = useState('');
+  const [amendNewCharges, setAmendNewCharges] = useState('');
+  const [amendAdjustments, setAmendAdjustments] = useState('');
   const [showManualForm, setShowManualForm] = useState(false);
   const [manualVendor, setManualVendor] = useState('');
   const [manualCategory, setManualCategory] = useState<BillCategory>('electricity');
@@ -245,6 +249,69 @@ export function BillsPage({ me, house }: BillsPageProps) {
     }
   };
 
+  const resolveDispute = async () => {
+    if (!selectedBill || !disputeResolveMemo.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const currency = selectedBill.extracted.currency;
+      const body: Record<string, unknown> = {
+        resolution: disputeResolution,
+        memo: disputeResolveMemo.trim(),
+      };
+      if (disputeResolution === 'amend_and_repost') {
+        if (amendNewCharges.trim()) {
+          const nc = parseMajorToMinorCents(amendNewCharges, currency);
+          if (nc === null) {
+            setError('Invalid replacement new charges amount.');
+            setBusy(false);
+            return;
+          }
+          body.replacement_new_charges_cents = nc;
+        }
+        if (amendAdjustments.trim()) {
+          const adj = parseMajorToMinorCents(amendAdjustments, currency);
+          if (adj === null) {
+            setError('Invalid replacement adjustments amount.');
+            setBusy(false);
+            return;
+          }
+          body.replacement_adjustments_credits_cents = adj;
+        }
+      }
+      const updated = await apiFetch<BillDetail>(
+        `/api/v1/bills/${encodeURIComponent(selectedBill.id)}/dispute/resolve`,
+        { method: 'POST', body }
+      );
+      setSelectedBill(updated);
+      setDisputeResolveMemo('');
+      setAmendNewCharges('');
+      setAmendAdjustments('');
+      await loadBills();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to resolve dispute.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const ocrRemainingPages = async (billId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await apiFetch<BillDetail>(
+        `/api/v1/bills/${encodeURIComponent(billId)}/ocr-remaining-pages`,
+        { method: 'POST' }
+      );
+      setSelectedBill(updated);
+      await loadBills();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to OCR remaining pages.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const displayedList = tab === 'review' ? reviewQueue : bills;
 
   return (
@@ -253,7 +320,7 @@ export function BillsPage({ me, house }: BillsPageProps) {
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-bold sh-glow-text">Bills & HITL Review</h1>
+          <h1 className="text-2xl font-bold">Bills & HITL Review</h1>
           <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
             Arrears-protected splitting · Integer minor units · Side-by-side PDF verification
           </p>
@@ -564,6 +631,14 @@ export function BillsPage({ me, house }: BillsPageProps) {
                                 <XCircle className="h-3.5 w-3.5" />
                                 Dismiss
                               </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => ocrRemainingPages(selectedBill.id)}
+                                className="sh-btn-secondary px-2.5 py-1.5 text-xs inline-flex items-center gap-1"
+                              >
+                                OCR Remaining Pages
+                              </button>
                             </>
                           )}
                         </div>
@@ -628,6 +703,52 @@ export function BillsPage({ me, house }: BillsPageProps) {
                     )}
                   </div>
                   <div className="space-y-2">
+                    {selectedBill.status === 'DISPUTED' && isAdmin && (
+                      <div className="p-3 rounded border space-y-2" style={{ borderColor: 'var(--sh-warn)', backgroundColor: 'var(--sh-warn-soft)' }}>
+                        <div className="text-xs font-semibold">Resolve Open Dispute</div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <select
+                            className="sh-input text-xs"
+                            value={disputeResolution}
+                            onChange={(e) => setDisputeResolution(e.target.value as 'dismiss' | 'amend_and_repost')}
+                            aria-label="Dispute Resolution"
+                          >
+                            <option value="dismiss">Dismiss Dispute (Keep Bill)</option>
+                            <option value="amend_and_repost">Amend & Repost Replacement Bill</option>
+                          </select>
+                          <input
+                            className="sh-input text-xs"
+                            placeholder="Resolution memo..."
+                            value={disputeResolveMemo}
+                            onChange={(e) => setDisputeResolveMemo(e.target.value)}
+                          />
+                        </div>
+                        {disputeResolution === 'amend_and_repost' && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              className="sh-input text-xs"
+                              placeholder="Replacement New Charges (optional)"
+                              value={amendNewCharges}
+                              onChange={(e) => setAmendNewCharges(e.target.value)}
+                            />
+                            <input
+                              className="sh-input text-xs"
+                              placeholder="Replacement Adjustments/Credits (optional)"
+                              value={amendAdjustments}
+                              onChange={(e) => setAmendAdjustments(e.target.value)}
+                            />
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busy || !disputeResolveMemo.trim()}
+                          onClick={resolveDispute}
+                          className="sh-btn-primary px-3 py-1.5 text-xs"
+                        >
+                          Resolve Dispute
+                        </button>
+                      </div>
+                    )}
                     {(selectedBill.comments ?? []).map((c) => (
                       <div key={c.id} className="text-xs p-2 rounded" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
                         <span className="font-semibold">{residentName(c.author_resident_id)}: </span>

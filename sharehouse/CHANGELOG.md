@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.4
+
+- Expand frontend UI coverage to 122/144 OpenAPI paths (dispute resolution, OCR remaining pages, bank webhook test and auto-triage rules CRUD/dry-run/apply, kitty contributions, ledger journal entries/reversals, financial exports, calendar/notice/poll/asset/rules-history actions, resident offboarding/onboarding-pack/session revocation, Microsoft Graph device code flow, and `.sharc` archive import) with Vitest flow tests.
+- Migrate frontend design tokens and light/dark themes to the Jupiter Design System (`belikh/design` latest release) and remove Fallout/Pip-Boy themes and CRT overlays.
+
 ## 1.0.3
 
 - Switch Gmail setup in the Onboarding Wizard and Settings to Google OAuth 2.0 (Authorization Code + PKCE S256) with `gmail.readonly` scope, loopback redirect URL/code exchange, encrypted `/data/vault.db` credential storage, and 7-day Testing-mode expiry guardrails.

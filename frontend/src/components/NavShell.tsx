@@ -15,7 +15,7 @@ import {
   LogOut,
   WifiOff,
 } from 'lucide-react';
-import { useTheme, type ShareHouseTheme } from '../lib/theme';
+import { useTheme } from '../lib/theme';
 import type { AuthMeResponse, HouseSettings } from '../lib/types';
 import { apiFetch } from '../lib/ingress';
 
@@ -44,9 +44,7 @@ export function NavShell({
   const isFormer = me.role === 'former_tenant';
 
   const cycleTheme = () => {
-    const order: ShareHouseTheme[] = ['calm', 'pipboy-green', 'pipboy-amber'];
-    const idx = order.indexOf(theme);
-    setTheme(order[(idx + 1) % order.length]);
+    setTheme(theme === 'light' ? 'dark' : 'light');
   };
 
   const handleLogout = async () => {
@@ -74,8 +72,7 @@ export function NavShell({
   ].filter((t) => t.show);
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row sh-crt-flicker">
-      <div className="sh-crt-scanlines" aria-hidden="true" />
+    <div className="min-h-screen flex flex-col md:flex-row">
 
       {/* Desktop / Tablet Left Navigation Rail: collapsed 768-1199px, expanded >=1200px */}
       <aside
@@ -89,7 +86,7 @@ export function NavShell({
           className="p-3 xl:px-4 border-b flex items-center justify-between gap-2"
           style={{ borderColor: 'var(--sh-border)' }}
         >
-          <Link to="/" className="flex items-center gap-2 font-bold tracking-tight sh-glow-text">
+          <Link to="/" className="flex items-center gap-2 font-bold tracking-tight">
             <Home className="h-5 w-5 shrink-0" style={{ color: 'var(--sh-accent)' }} />
             <span className="hidden xl:inline truncate">
               {house?.house_name || 'ShareHouse'}
@@ -171,7 +168,7 @@ export function NavShell({
         >
           <div className="px-4 py-2.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="md:hidden font-bold truncate sh-glow-text">
+              <span className="md:hidden font-bold truncate">
                 {house?.house_name || 'ShareHouse'}
               </span>
               <span
@@ -209,7 +206,7 @@ export function NavShell({
                 aria-label="Switch theme"
               >
                 <Palette className="h-3.5 w-3.5" />
-                <span className="capitalize">{theme === 'calm' ? 'Calm' : 'Pip-Boy'}</span>
+                <span className="capitalize">{theme}</span>
               </button>
               {secondaryLinks.map((item) => {
                 const Icon = item.icon;

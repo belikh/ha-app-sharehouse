@@ -1,12 +1,14 @@
 @import "tailwindcss";
+@import "./styles/vendor/jupiter.css";
+@import "./styles/vendor/jupiter-tailwind.css";
 @import "./styles/tokens.css";
 
 @layer base {
   html,
   body {
-    background-color: var(--sh-bg);
-    color: var(--sh-text);
-    font-family: var(--sh-font-sans);
+    background-color: var(--jp-bg);
+    color: var(--jp-text);
+    font-family: var(--jp-font-sans);
     -webkit-font-smoothing: antialiased;
     min-height: 100%;
   }
@@ -14,26 +16,25 @@
   code,
   pre,
   .font-mono {
-    font-family: var(--sh-font-mono);
+    font-family: var(--jp-font-mono);
   }
 }
 
 .sh-card {
-  background-color: var(--sh-surface);
-  border: 1px solid var(--sh-border);
-  border-radius: var(--sh-radius);
-  box-shadow: var(--sh-shadow);
+  background-color: var(--jp-surface-raised);
+  border: 1px solid var(--jp-border);
+  border-radius: var(--jp-radius-md);
 }
 
 .sh-btn-primary {
-  background-color: var(--sh-accent);
-  color: var(--sh-accent-fg);
-  border-radius: var(--sh-radius-sm);
+  background-color: var(--jp-accent);
+  color: var(--jp-on-accent);
+  border-radius: var(--jp-radius-sm);
   font-weight: 600;
-  transition: background-color 120ms ease, opacity 120ms ease;
+  transition: opacity var(--jp-dur-fast, 120ms) ease;
 }
 .sh-btn-primary:hover:not(:disabled) {
-  background-color: var(--sh-accent-hover);
+  opacity: 0.9;
 }
 .sh-btn-primary:disabled {
   opacity: 0.55;
@@ -41,30 +42,26 @@
 }
 
 .sh-btn-secondary {
-  background-color: var(--sh-surface-muted);
-  color: var(--sh-text);
-  border: 1px solid var(--sh-border);
-  border-radius: var(--sh-radius-sm);
+  background-color: var(--jp-surface);
+  color: var(--jp-text);
+  border: 1px solid var(--jp-border);
+  border-radius: var(--jp-radius-sm);
   font-weight: 500;
 }
 .sh-btn-secondary:hover:not(:disabled) {
-  border-color: var(--sh-border-strong);
+  background-color: var(--jp-surface-raised);
 }
 
 .sh-input {
-  background-color: var(--sh-bg-elevated);
-  color: var(--sh-text);
-  border: 1px solid var(--sh-border);
-  border-radius: var(--sh-radius-sm);
+  background-color: var(--jp-surface-raised);
+  color: var(--jp-text);
+  border: 1px solid var(--jp-border);
+  border-radius: var(--jp-radius-sm);
   padding: 0.5rem 0.75rem;
-  font-size: 0.875rem;
+  font-size: var(--jp-fs-sm, 0.875rem);
   width: 100%;
 }
 .sh-input:focus {
-  outline: 2px solid var(--sh-accent);
+  outline: 2px solid var(--jp-accent);
   outline-offset: 1px;
-}
-
-.sh-glow-text {
-  text-shadow: var(--sh-crt-glow);
 }

@@ -1,31 +1,29 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
-export type ShareHouseTheme = 'calm' | 'pipboy-green' | 'pipboy-amber';
+export type ShareHouseTheme = 'light' | 'dark';
 
 interface ThemeContextValue {
   theme: ShareHouseTheme;
-  isPipBoy: boolean;
   setTheme: (next: ShareHouseTheme) => void;
 }
 
 const STORAGE_KEY = 'sh_theme';
 const ThemeContext = createContext<ThemeContextValue>({
-  theme: 'calm',
-  isPipBoy: false,
+  theme: 'light',
   setTheme: () => {},
 });
 
 function readStoredTheme(): ShareHouseTheme {
-  if (typeof window === 'undefined') return 'calm';
+  if (typeof window === 'undefined') return 'light';
   try {
     const val = window.localStorage.getItem(STORAGE_KEY);
-    if (val === 'pipboy-green' || val === 'pipboy-amber' || val === 'calm') {
+    if (val === 'light' || val === 'dark') {
       return val;
     }
   } catch {
     // ignore storage errors
   }
-  return 'calm';
+  return 'light';
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
@@ -33,13 +31,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute(
-        'content',
-        theme === 'pipboy-green' ? '#071107' : theme === 'pipboy-amber' ? '#120c04' : '#0f766e'
-      );
-    }
     try {
       window.localStorage.setItem(STORAGE_KEY, theme);
     } catch {
@@ -54,7 +45,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<ThemeContextValue>(
     () => ({
       theme,
-      isPipBoy: theme === 'pipboy-green' || theme === 'pipboy-amber',
       setTheme,
     }),
     [theme, setTheme]

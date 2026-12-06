@@ -36,6 +36,19 @@ export function SettlementsPage({ me, house }: SettlementsPageProps) {
   const [manualSettlementId, setManualSettlementId] = useState('');
   const [kittySpendDesc, setKittySpendDesc] = useState('');
   const [kittySpendAmt, setKittySpendAmt] = useState('');
+  const [kittyContribAmt, setKittyContribAmt] = useState('');
+  const [kittyContribMemo, setKittyContribMemo] = useState('');
+  const [journalEntries, setJournalEntries] = useState<Array<{
+    id: string;
+    entry_number: number;
+    entry_type: string;
+    effective_date: string;
+    memo: string;
+    total_debit_cents?: number;
+    reversed_entry_id?: string | null;
+  }>>([]);
+  const [reverseMemo, setReverseMemo] = useState('');
+  const [reversingId, setReversingId] = useState<string | null>(null);
   const [checklist, setChecklist] = useState({
     pdf_generated: false,
     net_cleared: false,
@@ -58,14 +71,16 @@ export function SettlementsPage({ me, house }: SettlementsPageProps) {
       setPayments(payRes.items);
 
       if (!isFormer) {
-        const [debtSettled, kittySettled, resSettled] = await Promise.allSettled([
+        const [debtSettled, kittySettled, resSettled, jeSettled] = await Promise.allSettled([
           apiFetch<DebtSimplificationResponse>('/api/v1/ledger/simplify-debts'),
           apiFetch<KittySummaryResponse>('/api/v1/kitty'),
           apiFetch<Resident[]>('/api/v1/residents'),
+          apiFetch<{ total: number; items: typeof journalEntries }>('/api/v1/ledger/entries?limit=25'),
         ]);
         if (debtSettled.status === 'fulfilled') setDebts(debtSettled.value);
         if (kittySettled.status === 'fulfilled') setKitty(kittySettled.value);
         if (resSettled.status === 'fulfilled') setResidents(resSettled.value);
+        if (jeSettled.status === 'fulfilled') setJournalEntries(jeSettled.value.items);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load settlements.');
@@ -163,7 +178,7 @@ export function SettlementsPage({ me, house }: SettlementsPageProps) {
       <ErrorBanner message={error} />
 
       <div>
-        <h1 className="text-2xl font-bold sh-glow-text">Balances, Debt Simplification & Move-Out Settlements</h1>
+        <h1 className="text-2xl font-bold">Balances, Debt Simplification & Move-Out Settlements</h1>
         <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
           Ring-fenced statutory bonds · Immutable double-entry ledger · 5-part Move-Out Settlement PDF
         </p>
@@ -298,6 +313,41 @@ export function SettlementsPage({ me, house }: SettlementsPageProps) {
             <input className="sh-input text-xs font-mono" placeholder={`Amount (${currency})`} value={kittySpendAmt} onChange={(e) => setKittySpendAmt(e.target.value)} />
             <button type="submit" disabled={busy} className="sh-btn-secondary px-3 py-1.5 text-xs">Record Kitty Spend</button>
           </form>
+          {isAdmin && residents.length > 0 && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const cents = parseMajorToMinorCents(kittyContribAmt, currency);
+                if (!cents || cents <= 0) return;
+                setBusy(true);
+                setError(null);
+                try {
+                  await apiFetch('/api/v1/kitty/contributions', {
+                    method: 'POST',
+                    body: {
+                      per_resident_cents: cents,
+                      resident_ids: residents.filter((r) => r.role === 'admin' || r.role === 'member').map((r) => r.id),
+                      effective_date: new Date().toISOString().slice(0, 10),
+                      memo: kittyContribMemo.trim() || 'Kitty top-up',
+                    },
+                  });
+                  setKittyContribAmt('');
+                  setKittyContribMemo('');
+                  await loadData();
+                } catch (err: unknown) {
+                  setError(err instanceof Error ? err.message : 'Failed to record kitty contribution.');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t"
+              style={{ borderColor: 'var(--sh-border)' }}
+            >
+              <input className="sh-input text-xs font-mono" placeholder={`Per-resident top-up (${currency})`} value={kittyContribAmt} onChange={(e) => setKittyContribAmt(e.target.value)} />
+              <input className="sh-input text-xs" placeholder="Contribution memo" value={kittyContribMemo} onChange={(e) => setKittyContribMemo(e.target.value)} />
+              <button type="submit" disabled={busy} className="sh-btn-secondary px-3 py-1.5 text-xs">Record Contribution</button>
+            </form>
+          )}
         </div>
       )}
 
@@ -397,6 +447,144 @@ export function SettlementsPage({ me, house }: SettlementsPageProps) {
                 />
                 <span>{label}</span>
               </label>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Exports & Double-Entry Ledger Journal */}
+      <div className="sh-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">Exports & Accounting Packets</h2>
+          <div className="flex flex-wrap gap-1.5">
+            {(['csv', 'json', 'pdf'] as const).map((fmt) => (
+              <button
+                key={fmt}
+                type="button"
+                onClick={async () => {
+                  try {
+                    const { blob } = await apiFetchBlob(`/api/v1/exports/ledger?format=${fmt}`);
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `sharehouse-ledger.${fmt}`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  } catch (err: unknown) {
+                    setError(err instanceof Error ? err.message : 'Export failed.');
+                  }
+                }}
+                className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+              >
+                <Download className="h-3 w-3" /> Ledger {fmt.toUpperCase()}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const { blob } = await apiFetchBlob('/api/v1/exports/personal-budget?target=actual_budget');
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'personal-actual-budget.csv';
+                  a.click();
+                  URL.revokeObjectURL(url);
+                } catch (err: unknown) {
+                  setError(err instanceof Error ? err.message : 'Export failed.');
+                }
+              }}
+              className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+            >
+              <Download className="h-3 w-3" /> Actual Budget CSV
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const { blob } = await apiFetchBlob('/api/v1/exports/rent-receipts-packet');
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'rent-receipts-packet.pdf';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  } catch (err: unknown) {
+                    setError(err instanceof Error ? err.message : 'Export failed.');
+                  }
+                }}
+                className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+              >
+                <Download className="h-3 w-3" /> Rent Receipts PDF
+              </button>
+            )}
+          </div>
+        </div>
+
+        {journalEntries.length > 0 && (
+          <div className="space-y-1.5 pt-2 border-t" style={{ borderColor: 'var(--sh-border)' }}>
+            <div className="text-xs font-semibold">Recent Journal Entries ({journalEntries.length})</div>
+            {journalEntries.slice(0, 10).map((je) => (
+              <div key={je.id} className="flex flex-wrap items-center justify-between gap-2 p-2 rounded text-xs" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+                <div>
+                  <span className="font-mono font-semibold">#{je.entry_number}</span>
+                  <span className="ml-2 font-mono text-[11px]">{je.entry_type}</span>
+                  <span className="ml-2" style={{ color: 'var(--sh-text-muted)' }}>
+                    {formatShortDate(je.effective_date)} · {je.memo}
+                  </span>
+                </div>
+                {isAdmin && !je.reversed_entry_id && (
+                  reversingId === je.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        className="sh-input text-xs w-40"
+                        placeholder="Reversal memo..."
+                        value={reverseMemo}
+                        onChange={(e) => setReverseMemo(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        disabled={busy || !reverseMemo.trim()}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await apiFetch(`/api/v1/ledger/entries/${encodeURIComponent(je.id)}/reverse`, {
+                              method: 'POST',
+                              body: { memo: reverseMemo.trim() },
+                            });
+                            setReversingId(null);
+                            setReverseMemo('');
+                            await loadData();
+                          } catch (err: unknown) {
+                            setError(err instanceof Error ? err.message : 'Reversal failed.');
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className="sh-btn-primary px-2 py-1 text-[11px]"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setReversingId(null); setReverseMemo(''); }}
+                        className="sh-btn-secondary px-2 py-1 text-[11px]"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setReversingId(je.id)}
+                      className="sh-btn-secondary px-2 py-1 text-[11px]"
+                    >
+                      Reverse
+                    </button>
+                  )
+                )}
+              </div>
             ))}
           </div>
         )}

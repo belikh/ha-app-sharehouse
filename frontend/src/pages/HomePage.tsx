@@ -27,7 +27,6 @@ import type {
   PendingActionItem,
 } from '../lib/types';
 import { PendingActionsBanner } from '../components/PendingActionsBanner';
-import { VaultBoyStatus } from '../components/VaultBoyStatus';
 import { ErrorBanner } from '../components/ErrorBanner';
 
 interface HomePageProps {
@@ -161,7 +160,6 @@ export function HomePage({ me, house }: HomePageProps) {
         <div className="sh-card p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h1 className="text-xl font-bold">Welcome to {house?.house_name || 'ShareHouse'}</h1>
-            <VaultBoyStatus mood="privacy_lock" size={44} />
           </div>
           <p className="text-sm" style={{ color: 'var(--sh-text-muted)' }}>
             Guest access active until {me.expires_at ? formatShortDate(me.expires_at) : 'configured expiry'}.
@@ -231,17 +229,13 @@ export function HomePage({ me, house }: HomePageProps) {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold sh-glow-text">
+          <h1 className="text-2xl font-bold">
             {house?.house_name || 'ShareHouse'} Overview
           </h1>
           <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
-            Integer minor-unit ledger ({currency}) · Calm peer household hub
+            Integer minor-unit ledger ({currency}) · Peer household hub
           </p>
         </div>
-        <VaultBoyStatus
-          mood={reviewCount > 0 ? 'review' : myOwedCents > 0 ? 'alert' : 'settled'}
-          size={48}
-        />
       </div>
 
       {/* Primary Balance + Virtual House Pool */}

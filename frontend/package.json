@@ -4,10 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "fetch:design": "node scripts/fetch-design.mjs",
+    "predev": "node scripts/fetch-design.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/fetch-design.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "pretest": "node scripts/fetch-design.mjs",
     "test": "vitest run"
   },
   "dependencies": {

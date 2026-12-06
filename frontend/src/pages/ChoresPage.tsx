@@ -186,7 +186,7 @@ export function ChoresPage({ me }: ChoresPageProps) {
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-bold sh-glow-text">Peer Chores & Fairness Rotation</h1>
+          <h1 className="text-2xl font-bold">Peer Chores & Fairness Rotation</h1>
           <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
             Non-punitive adult peer turns · Zero fines or shame badges · Fair swap compensation
           </p>

@@ -46,6 +46,8 @@ export function BankingPage({ me, house }: BankingPageProps) {
   const [importAccountId, setImportAccountId] = useState('');
   const [importDryRun, setImportDryRun] = useState(false);
   const [importResultMsg, setImportResultMsg] = useState<string | null>(null);
+  const [ruleStatusMsg, setRuleStatusMsg] = useState<string | null>(null);
+  const [webhookMsg, setWebhookMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isVaultLocked, setIsVaultLocked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -161,6 +163,108 @@ export function BankingPage({ me, house }: BankingPageProps) {
     }
   };
 
+  const testWebhook = async (connectionId: string) => {
+    setBusy(true);
+    setError(null);
+    setWebhookMsg(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; latency_ms?: number }>(
+        `/api/v1/banking/connections/${encodeURIComponent(connectionId)}/test-webhook`,
+        { method: 'POST' }
+      );
+      setWebhookMsg(res.ok ? `Webhook ping OK (${res.latency_ms ?? 0} ms).` : 'Webhook ping returned not OK.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Webhook test failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refreshConnectionAccounts = async (connectionId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const accts = await apiFetch<BankConnection['accounts']>(
+        `/api/v1/banking/connections/${encodeURIComponent(connectionId)}/accounts`
+      );
+      setConnections((prev) =>
+        prev.map((c) => (c.id === connectionId ? { ...c, accounts: accts } : c))
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to refresh accounts.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const dryRunRule = async (ruleId: string) => {
+    setBusy(true);
+    setError(null);
+    setRuleStatusMsg(null);
+    try {
+      const res = await apiFetch<{ rule_id: string; matched_count: number }>(
+        `/api/v1/banking/rules/${encodeURIComponent(ruleId)}/dry-run`,
+        { method: 'POST' }
+      );
+      setRuleStatusMsg(`Dry run matched ${res.matched_count} quarantined transaction(s).`);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Dry run failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleRuleActive = async (rule: BankTransactionRule) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/banking/rules/${encodeURIComponent(rule.id)}`, {
+        method: 'PATCH',
+        body: { is_active: !rule.is_active },
+      });
+      await loadBanking();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update rule.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteRule = async (ruleId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/banking/rules/${encodeURIComponent(ruleId)}`, {
+        method: 'DELETE',
+      });
+      await loadBanking();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to delete rule.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyAllRules = async () => {
+    setBusy(true);
+    setError(null);
+    setRuleStatusMsg(null);
+    try {
+      const res = await apiFetch<{ evaluated_count?: number; promoted_count?: number; matched_count?: number }>(
+        '/api/v1/banking/rules/apply',
+        { method: 'POST', body: {} }
+      );
+      setRuleStatusMsg(
+        `Applied rules: ${res.promoted_count ?? 0} promoted, ${res.matched_count ?? 0} matched.`
+      );
+      await loadBanking();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Apply rules failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleStatementImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -264,7 +368,7 @@ export function BankingPage({ me, house }: BankingPageProps) {
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-bold sh-glow-text">Australian Banking & Privacy Quarantine</h1>
+          <h1 className="text-2xl font-bold">Australian Banking & Privacy Quarantine</h1>
           <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
             Fail-closed <code className="font-mono">PRIVATE_QUARANTINE</code> isolation · {defaultCurrency} · ASIC ePayments Clause 12.2 compliant (zero screen scraping)
           </p>
@@ -350,15 +454,36 @@ export function BankingPage({ me, house }: BankingPageProps) {
                           {conn.cdr_consent_expires_at && ` · CDR Consent Expires: ${formatShortDate(conn.cdr_consent_expires_at)}`}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => syncConnection(conn.id)}
-                        className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        Sync Now
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => syncConnection(conn.id)}
+                          className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Sync Now
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => refreshConnectionAccounts(conn.id)}
+                          className="sh-btn-secondary px-2.5 py-1 text-xs"
+                        >
+                          Accounts
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => testWebhook(conn.id)}
+                          className="sh-btn-secondary px-2.5 py-1 text-xs"
+                        >
+                          Test Webhook
+                        </button>
+                      </div>
                     </div>
+                    {webhookMsg && (
+                      <div className="text-xs font-mono px-2 py-1 rounded" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+                        {webhookMsg}
+                      </div>
+                    )}
                     {conn.accounts.map((acct) => (
                       <div key={acct.id} className="flex flex-wrap items-center justify-between gap-2 p-2 rounded text-xs" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
                         <div>
@@ -460,7 +585,22 @@ export function BankingPage({ me, house }: BankingPageProps) {
 
           {/* Regex Rules */}
           <div className="sh-card p-4 space-y-3">
-            <h2 className="text-sm font-semibold">Auto-Triage Rules ({rules.length})</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold">Auto-Triage Rules ({rules.length})</h2>
+              <button
+                type="button"
+                disabled={busy || rules.length === 0}
+                onClick={applyAllRules}
+                className="sh-btn-secondary px-2.5 py-1 text-xs"
+              >
+                Apply Rules Now
+              </button>
+            </div>
+            {ruleStatusMsg && (
+              <div className="text-xs font-mono px-2.5 py-1.5 rounded" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+                {ruleStatusMsg}
+              </div>
+            )}
             <form onSubmit={createRule} className="grid grid-cols-1 sm:grid-cols-5 gap-2">
               <input className="sh-input text-xs" placeholder="Rule Name" value={ruleName} onChange={(e) => setRuleName(e.target.value)} />
               <input className="sh-input text-xs font-mono" placeholder="Regex e.g. SH-2026-" value={ruleRegex} onChange={(e) => setRuleRegex(e.target.value)} />
@@ -491,6 +631,50 @@ export function BankingPage({ me, house }: BankingPageProps) {
               )}
               <button type="submit" disabled={busy} className="sh-btn-secondary px-3 py-1.5 text-xs">Add Rule</button>
             </form>
+            {rules.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t" style={{ borderColor: 'var(--sh-border)' }}>
+                {rules.map((r) => (
+                  <div
+                    key={r.id}
+                    className="flex flex-wrap items-center justify-between gap-2 p-2 rounded text-xs"
+                    style={{ backgroundColor: 'var(--sh-surface-muted)' }}
+                  >
+                    <div>
+                      <span className="font-semibold">{r.name}</span>
+                      <span className="ml-2 font-mono text-[11px]" style={{ color: 'var(--sh-text-muted)' }}>
+                        /{r.match_regex}/ → {r.action_type}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => dryRunRule(r.id)}
+                        className="sh-btn-secondary px-2 py-1 text-[11px]"
+                      >
+                        Dry Run
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => toggleRuleActive(r)}
+                        className="sh-btn-secondary px-2 py-1 text-[11px]"
+                      >
+                        {r.is_active ? 'Active' : 'Paused'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => deleteRule(r.id)}
+                        className="sh-btn-secondary px-2 py-1 text-[11px]"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </>
       )}
