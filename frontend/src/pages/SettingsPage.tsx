@@ -24,6 +24,7 @@ import type {
 } from '../lib/types';
 import { VaultBoyStatus } from '../components/VaultBoyStatus';
 import { ErrorBanner } from '../components/ErrorBanner';
+import { GmailOAuthConnectPanel } from '../components/GmailOAuthConnectPanel';
 
 interface SettingsPageProps {
   me: AuthMeResponse;
@@ -59,6 +60,14 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
   const [inviteResId, setInviteResId] = useState('');
   const [inviteRole, setInviteRole] = useState<'member' | 'guest' | 'former_tenant'>('member');
   const [createdInvite, setCreatedInvite] = useState<{ claim_url: string; token: string } | null>(null);
+
+  // Email account add / OAuth
+  const [showAddEmail, setShowAddEmail] = useState(false);
+  const [newEmailMode, setNewEmailMode] = useState<'gmail_oauth' | 'imap'>('gmail_oauth');
+  const [newImapHost, setNewImapHost] = useState('imap.fastmail.com');
+  const [newImapAddr, setNewImapAddr] = useState('');
+  const [newImapPass, setNewImapPass] = useState('');
+  const [reauthAccountId, setReauthAccountId] = useState<string | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -363,31 +372,191 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
 
       {/* Email & Vendors + Portable Archive */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="sh-card p-4 space-y-2">
-          <h2 className="text-sm font-semibold flex items-center gap-2">
-            <Mail className="h-4 w-4" /> Email Ingestion Accounts ({emailAccounts.length})
-          </h2>
-          {emailAccounts.map((acc) => (
-            <div key={acc.id} className="flex items-center justify-between p-2 rounded text-xs" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
-              <div>
-                <div className="font-semibold">{acc.label} ({acc.email_address})</div>
-                <div style={{ color: 'var(--sh-text-muted)' }}>{acc.channel_type} · {acc.status}</div>
+        <div className="sh-card p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Mail className="h-4 w-4" /> Email Ingestion Accounts ({emailAccounts.length})
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowAddEmail((prev) => !prev)}
+              className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+            >
+              <Plus className="h-3.5 w-3.5" /> {showAddEmail ? 'Close' : 'Add Email Account'}
+            </button>
+          </div>
+
+          {showAddEmail && (
+            <div className="space-y-3 rounded border p-3" style={{ borderColor: 'var(--sh-border)', backgroundColor: 'var(--sh-surface-muted)' }}>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewEmailMode('gmail_oauth')}
+                  className={newEmailMode === 'gmail_oauth' ? 'sh-btn-primary px-3 py-1 text-xs' : 'sh-btn-secondary px-3 py-1 text-xs'}
+                >
+                  Gmail (OAuth 2.0)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewEmailMode('imap')}
+                  className={newEmailMode === 'imap' ? 'sh-btn-primary px-3 py-1 text-xs' : 'sh-btn-secondary px-3 py-1 text-xs'}
+                >
+                  Other IMAP (App Password)
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  setError(null);
-                  try {
-                    await apiFetch(`/api/v1/email/accounts/${encodeURIComponent(acc.id)}/sync`, { method: 'POST' });
-                    setNotice(`Triggered sync for ${acc.label}.`);
-                  } catch (err: unknown) {
-                    setError(err instanceof Error ? err.message : 'Email sync failed.');
-                  }
-                }}
-                className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
-              >
-                <RefreshCw className="h-3 w-3" /> Sync
-              </button>
+              {newEmailMode === 'gmail_oauth' ? (
+                <GmailOAuthConnectPanel
+                  onConnected={async () => {
+                    setNotice('Gmail OAuth 2.0 connected and encrypted in vault.');
+                    setShowAddEmail(false);
+                    await loadSettings();
+                  }}
+                  onAccountCreated={async () => {
+                    await loadSettings();
+                  }}
+                  onError={(msg) => setError(msg)}
+                />
+              ) : (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newImapAddr.trim() || !newImapPass) return;
+                    setBusy(true);
+                    setError(null);
+                    try {
+                      const sec = await apiFetch<{ id: string }>('/api/v1/vault', {
+                        method: 'POST',
+                        body: {
+                          category: 'email_imap',
+                          label: `IMAP ${newImapAddr.trim()}`,
+                          plaintext_value: newImapPass,
+                        },
+                      });
+                      await apiFetch('/api/v1/email/accounts', {
+                        method: 'POST',
+                        body: {
+                          label: `IMAP ${newImapAddr.trim()}`,
+                          channel_type: 'imap_app_password',
+                          email_address: newImapAddr.trim(),
+                          imap_host: newImapHost.trim() || 'imap.fastmail.com',
+                          imap_port: 993,
+                          vault_secret_id: sec.id,
+                        },
+                      });
+                      setNewImapAddr('');
+                      setNewImapPass('');
+                      setShowAddEmail(false);
+                      setNotice('IMAP email account added.');
+                      await loadSettings();
+                    } catch (err: unknown) {
+                      setError(err instanceof Error ? err.message : 'Failed to add IMAP account.');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+                >
+                  <input
+                    className="sh-input text-xs font-mono"
+                    value={newImapHost}
+                    onChange={(e) => setNewImapHost(e.target.value)}
+                    placeholder="imap.fastmail.com"
+                    required
+                  />
+                  <input
+                    className="sh-input text-xs"
+                    type="email"
+                    value={newImapAddr}
+                    onChange={(e) => setNewImapAddr(e.target.value)}
+                    placeholder="bills@house.tld"
+                    required
+                  />
+                  <div className="flex gap-2">
+                    <input
+                      className="sh-input text-xs flex-1"
+                      type="password"
+                      value={newImapPass}
+                      onChange={(e) => setNewImapPass(e.target.value)}
+                      placeholder="App Password"
+                      required
+                    />
+                    <button type="submit" disabled={busy} className="sh-btn-primary px-3 py-1 text-xs">
+                      Add
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
+          {emailAccounts.map((acc) => (
+            <div key={acc.id} className="space-y-2 p-2.5 rounded text-xs" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold">{acc.label} ({acc.email_address})</div>
+                  <div style={{ color: 'var(--sh-text-muted)' }}>
+                    {acc.channel_type} · {acc.status}
+                    {acc.oauth_refresh_expires_at ? ` · OAuth expires ${acc.oauth_refresh_expires_at}` : ''}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {acc.channel_type === 'byo_gcp_gmail' && (
+                    <button
+                      type="button"
+                      onClick={() => setReauthAccountId((prev) => (prev === acc.id ? null : acc.id))}
+                      className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+                    >
+                      <KeyRound className="h-3 w-3" /> {reauthAccountId === acc.id ? 'Hide OAuth' : 'Connect / Re-auth OAuth'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setError(null);
+                      try {
+                        await apiFetch(`/api/v1/email/accounts/${encodeURIComponent(acc.id)}/sync`, { method: 'POST' });
+                        setNotice(`Triggered sync for ${acc.label}.`);
+                        await loadSettings();
+                      } catch (err: unknown) {
+                        setError(err instanceof Error ? err.message : 'Email sync failed.');
+                      }
+                    }}
+                    className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+                  >
+                    <RefreshCw className="h-3 w-3" /> Sync
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setError(null);
+                      try {
+                        await apiFetch(`/api/v1/email/accounts/${encodeURIComponent(acc.id)}`, { method: 'DELETE' });
+                        if (reauthAccountId === acc.id) setReauthAccountId(null);
+                        await loadSettings();
+                      } catch (err: unknown) {
+                        setError(err instanceof Error ? err.message : 'Failed to delete email account.');
+                      }
+                    }}
+                    className="text-red-500 p-1"
+                    title="Delete email account"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+              {acc.channel_type === 'byo_gcp_gmail' && reauthAccountId === acc.id && (
+                <GmailOAuthConnectPanel
+                  existingAccountId={acc.id}
+                  initialEmail={acc.email_address}
+                  requireClientCredentials={false}
+                  onConnected={async () => {
+                    setNotice(`Gmail OAuth updated for ${acc.email_address}.`);
+                    setReauthAccountId(null);
+                    await loadSettings();
+                  }}
+                  onError={(msg) => setError(msg)}
+                />
+              )}
             </div>
           ))}
         </div>

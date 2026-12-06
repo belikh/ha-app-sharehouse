@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { apiFetch } from '../lib/ingress';
 import type { VacancyPolicy } from '../lib/types';
 import { ErrorBanner } from '../components/ErrorBanner';
+import { GmailOAuthConnectPanel } from '../components/GmailOAuthConnectPanel';
 
 interface OnboardingWizardPageProps {
   isBootstrap: boolean;
@@ -29,7 +30,9 @@ export function OnboardingWizardPage({ isBootstrap, onCompleted }: OnboardingWiz
   const [mateEmail, setMateEmail] = useState('');
 
   // Step 3: Email & AU Bank notice
-  const [imapHost, setImapHost] = useState('imap.gmail.com');
+  const [emailMode, setEmailMode] = useState<'gmail_oauth' | 'imap'>('gmail_oauth');
+  const [gmailAccountId, setGmailAccountId] = useState<string | null>(null);
+  const [imapHost, setImapHost] = useState('imap.fastmail.com');
   const [imapEmail, setImapEmail] = useState('');
   const [imapPass, setImapPass] = useState('');
   const [upPat, setUpPat] = useState('');
@@ -103,7 +106,7 @@ export function OnboardingWizardPage({ isBootstrap, onCompleted }: OnboardingWiz
     setBusy(true);
     setError(null);
     try {
-      if (imapEmail.trim() && imapPass.trim()) {
+      if (emailMode === 'imap' && imapEmail.trim() && imapPass.trim()) {
         const sec = await apiFetch<{ id: string }>('/api/v1/vault', {
           method: 'POST',
           body: {
@@ -118,7 +121,7 @@ export function OnboardingWizardPage({ isBootstrap, onCompleted }: OnboardingWiz
             label: 'House Bills Mailbox',
             channel_type: 'imap_app_password',
             email_address: imapEmail.trim(),
-            imap_host: imapHost.trim() || 'imap.gmail.com',
+            imap_host: imapHost.trim() || 'imap.fastmail.com',
             imap_port: 993,
             vault_secret_id: sec.id,
           },
@@ -298,20 +301,44 @@ export function OnboardingWizardPage({ isBootstrap, onCompleted }: OnboardingWiz
         {step === 3 && (
           <div className="space-y-4">
             <h2 className="font-semibold">Step 3: Automated Bills & Australian Banking (Optional)</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="text-xs font-medium block mb-1">IMAP Host</label>
-                <input className="sh-input font-mono" value={imapHost} onChange={(e) => setImapHost(e.target.value)} />
-              </div>
-              <div>
-                <label className="text-xs font-medium block mb-1">House Bills Email</label>
-                <input className="sh-input" type="email" value={imapEmail} onChange={(e) => setImapEmail(e.target.value)} placeholder="42maple.bills@gmail.com" />
-              </div>
-              <div>
-                <label className="text-xs font-medium block mb-1">IMAP App Password (Vaulted)</label>
-                <input className="sh-input" type="password" value={imapPass} onChange={(e) => setImapPass(e.target.value)} />
-              </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setEmailMode('gmail_oauth')}
+                className={emailMode === 'gmail_oauth' ? 'sh-btn-primary px-3 py-1.5 text-xs' : 'sh-btn-secondary px-3 py-1.5 text-xs'}
+              >
+                Gmail (OAuth 2.0 — Recommended)
+              </button>
+              <button
+                type="button"
+                onClick={() => setEmailMode('imap')}
+                className={emailMode === 'imap' ? 'sh-btn-primary px-3 py-1.5 text-xs' : 'sh-btn-secondary px-3 py-1.5 text-xs'}
+              >
+                Other IMAP (App Password)
+              </button>
             </div>
+            {emailMode === 'gmail_oauth' ? (
+              <GmailOAuthConnectPanel
+                existingAccountId={gmailAccountId}
+                onAccountCreated={(id) => setGmailAccountId(id)}
+                onError={(msg) => setError(msg)}
+              />
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-xs font-medium block mb-1">IMAP Host</label>
+                  <input className="sh-input font-mono" value={imapHost} onChange={(e) => setImapHost(e.target.value)} placeholder="imap.fastmail.com" />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">House Bills Email</label>
+                  <input className="sh-input" type="email" value={imapEmail} onChange={(e) => setImapEmail(e.target.value)} placeholder="bills@house.tld" />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">IMAP App Password (Vaulted)</label>
+                  <input className="sh-input" type="password" value={imapPass} onChange={(e) => setImapPass(e.target.value)} />
+                </div>
+              </div>
+            )}
             <div>
               <label className="text-xs font-medium block mb-1">Up Bank Personal Access Token (Optional)</label>
               <input className="sh-input font-mono" type="password" value={upPat} onChange={(e) => setUpPat(e.target.value)} placeholder="up:yeah:..." />

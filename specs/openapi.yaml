@@ -1326,6 +1326,107 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/email/accounts/{account_id}/gmail-oauth/start:
+    post:
+      tags: [Email]
+      operationId: startGmailOAuth
+      summary: Start Google OAuth 2.0 Authorization Code + PKCE flow for Gmail
+      description: Allowed roles — admin.
+      security:
+        - IngressHeaderAuth: []
+        - PortalCookieAuth: []
+      parameters:
+        - name: account_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                client_id: { type: string, nullable: true }
+                client_secret: { type: string, nullable: true }
+                redirect_uri: { type: string, default: "http://127.0.0.1" }
+      responses:
+        "200":
+          description: Google OAuth 2.0 authorization URL generated.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorization_url, redirect_uri, state, expires_in_seconds]
+                properties:
+                  authorization_url: { type: string, format: uri }
+                  redirect_uri: { type: string }
+                  state: { type: string }
+                  expires_in_seconds: { type: integer }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/email/accounts/{account_id}/gmail-oauth/exchange:
+    post:
+      tags: [Email]
+      operationId: exchangeGmailOAuthCode
+      summary: Exchange Google OAuth 2.0 authorization code or redirect URL and vault tokens
+      description: Allowed roles — admin.
+      security:
+        - IngressHeaderAuth: []
+        - PortalCookieAuth: []
+      parameters:
+        - name: account_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code_or_redirect_url]
+              properties:
+                code_or_redirect_url: { type: string }
+      responses:
+        "200":
+          description: Gmail OAuth tokens vaulted and account activated.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [account, testing_mode_warning]
+                properties:
+                  account:
+                    $ref: "#/components/schemas/EmailAccount"
+                  testing_mode_warning: { type: boolean }
+                  oauth_refresh_expires_at: { type: string, format: date-time, nullable: true }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          description: OAuth session expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "423":
+          description: Encrypted vault locked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/vendors:
     get:
       tags: [Email]

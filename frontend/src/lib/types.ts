@@ -647,8 +647,10 @@ export interface EmailAccount {
   imap_host?: string | null;
   imap_port?: number | null;
   poll_interval_minutes: number;
+  monitored_folders?: string[];
   status: string;
   last_sync_at?: string | null;
+  oauth_refresh_expires_at?: string | null;
 }
 
 export interface VendorProfile {

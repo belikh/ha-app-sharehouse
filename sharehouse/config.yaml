@@ -4,7 +4,7 @@
 # NOTE: No build.yaml (deprecated in Supervisor 2026.04.0) and no codenotary.
 
 name: ShareHouse
-version: "1.0.2"
+version: "1.0.3"
 slug: sharehouse
 description: >-
   Local-first share house management for Home Assistant: automated email bill

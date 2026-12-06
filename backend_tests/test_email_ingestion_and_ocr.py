@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import io
+import json
 import os
 import time
 import uuid
@@ -995,3 +996,154 @@ async def test_verified_bank_alert_persists_to_banking_bus(runtime_bundle: dict[
         assert tx_row["status"] == "PENDING_TENTATIVE"
         assert int(tx_row["amount_cents"]) == 20000
         assert tx_row["visibility_scope"] == "SHARED_HOUSE"
+
+
+@pytest.mark.asyncio
+async def test_gmail_oauth_pkce_start_and_exchange_flow(runtime_bundle: dict[str, Any]) -> None:
+    from urllib.parse import parse_qs, urlparse
+
+    ingress_app = runtime_bundle["ingress_app"]
+    registry = runtime_bundle["registry"]
+    client = TestClient(ingress_app, client=("172.30.32.2", 50000))
+    _bootstrap_admin(client)
+
+    # Non-Gmail account must reject Gmail OAuth start
+    imap_acc = client.post(
+        "/api/v1/email/accounts",
+        headers=INGRESS_HEADERS,
+        json={
+            "label": "Fastmail IMAP",
+            "channel_type": "imap_app_password",
+            "email_address": "bills@house.tld",
+            "imap_host": "imap.fastmail.com",
+        },
+    )
+    assert imap_acc.status_code == 201
+    bad_start = client.post(
+        f"/api/v1/email/accounts/{imap_acc.json()['id']}/gmail-oauth/start",
+        headers=INGRESS_HEADERS,
+        json={"client_id": "cid-1", "client_secret": "csec-1"},
+    )
+    assert bad_start.status_code == 400
+
+    # Create Gmail OAuth account
+    gm_acc = client.post(
+        "/api/v1/email/accounts",
+        headers=INGRESS_HEADERS,
+        json={
+            "label": "House Gmail",
+            "channel_type": "byo_gcp_gmail",
+            "email_address": "42maple.bills@gmail.com",
+        },
+    )
+    assert gm_acc.status_code == 201
+    gm_id = gm_acc.json()["id"]
+
+    start_resp = client.post(
+        f"/api/v1/email/accounts/{gm_id}/gmail-oauth/start",
+        headers=INGRESS_HEADERS,
+        json={
+            "client_id": "12345.apps.googleusercontent.com",
+            "client_secret": "GOCSPX-secret-value",
+            "redirect_uri": "http://127.0.0.1",
+        },
+    )
+    assert start_resp.status_code == 200
+    started = start_resp.json()
+    parsed = urlparse(started["authorization_url"])
+    assert parsed.scheme == "https" and parsed.netloc == "accounts.google.com"
+    qs = parse_qs(parsed.query)
+    assert qs["scope"] == ["https://www.googleapis.com/auth/gmail.readonly"]
+    assert qs["access_type"] == ["offline"]
+    assert qs["prompt"] == ["consent"]
+    assert qs["code_challenge_method"] == ["S256"]
+    assert qs["login_hint"] == ["42maple.bills@gmail.com"]
+    assert qs["state"] == [started["state"]]
+
+    # State mismatch must fail closed with 400
+    mismatch = client.post(
+        f"/api/v1/email/accounts/{gm_id}/gmail-oauth/exchange",
+        headers=INGRESS_HEADERS,
+        json={"code_or_redirect_url": "http://127.0.0.1/?state=wrong-state&code=4/0Atest"},
+    )
+    assert mismatch.status_code == 400
+    assert mismatch.json()["error_code"] == "oauth_state_mismatch"
+
+    # Mock Google OAuth token endpoint (first response: Testing mode 7-day expiry; second: Production)
+    seen_forms: list[str] = []
+    call_idx = 0
+
+    def _oauth_token_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        call_idx += 1
+        seen_forms.append(request.content.decode("utf-8"))
+        if call_idx == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "ya29.testing-access",
+                    "refresh_token": "1//testing-refresh",
+                    "refresh_token_expires_in": 604800,
+                    "token_type": "Bearer",
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "access_token": "ya29.prod-access",
+                "refresh_token": "1//prod-refresh",
+                "token_type": "Bearer",
+            },
+        )
+
+    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(_oauth_token_handler))
+    registry.extra["gmail_oauth_http_client"] = mock_http
+    try:
+        ex1 = client.post(
+            f"/api/v1/email/accounts/{gm_id}/gmail-oauth/exchange",
+            headers=INGRESS_HEADERS,
+            json={
+                "code_or_redirect_url": (
+                    f"http://127.0.0.1/?state={started['state']}&code=4/0Atest_code_1"
+                )
+            },
+        )
+        assert ex1.status_code == 200
+        d1 = ex1.json()
+        assert d1["testing_mode_warning"] is True
+        assert d1["oauth_refresh_expires_at"] is not None
+        assert d1["account"]["status"] == "TOKEN_EXPIRING"
+        assert "code_verifier=" in seen_forms[0]
+        assert "grant_type=authorization_code" in seen_forms[0]
+
+        # Re-authorize without resending client_id/client_secret (reads from vault)
+        start2 = client.post(
+            f"/api/v1/email/accounts/{gm_id}/gmail-oauth/start",
+            headers=INGRESS_HEADERS,
+            json={},
+        )
+        assert start2.status_code == 200
+        ex2 = client.post(
+            f"/api/v1/email/accounts/{gm_id}/gmail-oauth/exchange",
+            headers=INGRESS_HEADERS,
+            json={"code_or_redirect_url": "4/0Atest_code_2"},
+        )
+        assert ex2.status_code == 200
+        d2 = ex2.json()
+        assert d2["testing_mode_warning"] is False
+        assert d2["account"]["status"] == "ACTIVE"
+        assert d2["account"]["oauth_refresh_expires_at"] is None
+    finally:
+        await mock_http.aclose()
+        registry.extra.pop("gmail_oauth_http_client", None)
+
+    # Verify encrypted vault stores OAuth JSON under email_oauth
+    with registry.db.raw_connection() as conn:
+        row = conn.execute(
+            "SELECT vault_secret_id FROM email_accounts WHERE id = ?;", (gm_id,)
+        ).fetchone()
+        assert row is not None and row["vault_secret_id"]
+        vault_json = json.loads(registry.vault.get_secret_plaintext(str(row["vault_secret_id"])))
+        assert vault_json["client_id"] == "12345.apps.googleusercontent.com"
+        assert vault_json["client_secret"] == "GOCSPX-secret-value"
+        assert vault_json["refresh_token"] == "1//prod-refresh"

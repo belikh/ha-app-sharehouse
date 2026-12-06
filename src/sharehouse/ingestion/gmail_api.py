@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import secrets
 import sqlite3
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
 from sharehouse.db.engine import begin_immediate
 
 GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1"
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+DEFAULT_GMAIL_REDIRECT_URI = "http://127.0.0.1"
 SEVEN_DAYS_SECONDS = 604800
 
 
@@ -35,6 +41,63 @@ def decode_base64url(data: str) -> bytes:
     """Decode Gmail API base64url payloads (- and _ with optional omitted padding)."""
     padded = data + "=" * (-len(data) % 4)
     return base64.urlsafe_b64decode(padded.encode("ascii"))
+
+
+def generate_pkce_pair() -> tuple[str, str]:
+    """Generate CSPRNG PKCE (code_verifier, S256 code_challenge)."""
+    verifier = base64.urlsafe_b64encode(secrets.token_bytes(48)).rstrip(b"=").decode("ascii")
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def build_gmail_authorize_url(
+    *,
+    client_id: str,
+    redirect_uri: str,
+    state: str,
+    code_challenge: str,
+    login_hint: str | None = None,
+    scope: str = GMAIL_READONLY_SCOPE,
+    auth_url: str = GOOGLE_AUTH_URL,
+) -> str:
+    """Build Google OAuth 2.0 Authorization Code + PKCE URL requesting offline refresh token."""
+    params: dict[str, str] = {
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": scope,
+        "access_type": "offline",
+        "prompt": "consent",
+        "state": state,
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
+    }
+    if login_hint:
+        params["login_hint"] = login_hint
+    sep = "&" if "?" in auth_url else "?"
+    return f"{auth_url}{sep}{urlencode(params)}"
+
+
+def extract_oauth_code_and_state(code_or_redirect_url: str) -> tuple[str, str | None]:
+    """Extract (code, state) from a pasted redirect URL, query string, or raw code."""
+    raw = code_or_redirect_url.strip()
+    if not raw:
+        raise ValueError("Authorization code or redirect URL must not be empty")
+    if raw.startswith(("http://", "https://")) or "code=" in raw or "error=" in raw:
+        query_str = (
+            urlparse(raw).query if raw.startswith(("http://", "https://")) else raw.lstrip("?")
+        )
+        qs = parse_qs(query_str, keep_blank_values=False)
+        if "error" in qs and qs["error"]:
+            raise ValueError(f"Google OAuth error: {qs['error'][0]}")
+        codes = qs.get("code") or []
+        if not codes or not codes[0].strip():
+            raise ValueError("Authorization code not found in redirect URL")
+        states = qs.get("state") or []
+        state_val = states[0].strip() if states and states[0].strip() else None
+        return codes[0].strip(), state_val
+    return raw, None
 
 
 async def exchange_or_refresh_gmail_token(

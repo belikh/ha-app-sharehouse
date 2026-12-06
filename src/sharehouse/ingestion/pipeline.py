@@ -1542,6 +1542,20 @@ class IngestionService:
                     refresh_token=g_refresh,
                 )
                 gmail_access_token = tok_status.access_token
+                if vault_id and tok_status.refresh_token and tok_status.refresh_token != g_refresh:
+                    with contextlib.suppress(VaultNotFoundError, VaultLockedError):
+                        self.registry.vault.rotate_secret(
+                            vault_id,
+                            plaintext_value=json.dumps(
+                                {
+                                    "client_id": g_cid,
+                                    "client_secret": g_csec,
+                                    "refresh_token": tok_status.refresh_token,
+                                    "access_token": tok_status.access_token,
+                                }
+                            ),
+                            expires_at=tok_status.oauth_refresh_expires_at,
+                        )
             res = await sync_gmail_history(
                 conn,
                 email_account_id=account_id,

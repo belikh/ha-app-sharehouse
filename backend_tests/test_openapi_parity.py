@@ -105,7 +105,7 @@ def _mounted_operations(app: FastAPI) -> set[tuple[str, str]]:
 
 def test_openapi_spec_100_percent_route_parity_and_listener_isolation(runtime_bundle) -> None:
     spec_ops = _load_openapi_operations()
-    assert len(spec_ops) == 180
+    assert len(spec_ops) == 182
 
     # Ensure unique operationIds across the entire OpenAPI spec
     op_ids = [op["operationId"] for op in spec_ops.values()]

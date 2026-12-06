@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3
+
+- Switch Gmail setup in the Onboarding Wizard and Settings to Google OAuth 2.0 (Authorization Code + PKCE S256) with `gmail.readonly` scope, loopback redirect URL/code exchange, encrypted `/data/vault.db` credential storage, and 7-day Testing-mode expiry guardrails.
+
 ## 1.0.2
 
 - Fix AppArmor `/init rix,` rule (plus S6-Overlay v3 `/run/` write, `/usr/lib/bashio/** rix`, `/share/` directory traversal, and `*_sharehouse` signal peer) so Home Assistant Supervisor can launch `/bin/sh /init` cleanly in enforce mode.
