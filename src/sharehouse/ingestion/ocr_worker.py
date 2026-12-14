@@ -31,55 +31,80 @@ class OcrResult:
 def _preprocess_image_for_ocr(img: Image.Image) -> Image.Image:
     from PIL import ImageOps
 
+    if img.mode == "L":
+        return ImageOps.autocontrast(img)
     gray = ImageOps.grayscale(img)
-    return ImageOps.autocontrast(gray)
+    try:
+        return ImageOps.autocontrast(gray)
+    finally:
+        gray.close()
 
 
-def _run_tesseract_on_image(img: Image.Image, *, lang: str = "eng") -> tuple[str, float]:
+def _run_tesseract_on_image(
+    img: Image.Image,
+    *,
+    lang: str = "eng",
+    preprocessed: bool = False,
+) -> tuple[str, float]:
     import pytesseract
 
     os.environ["OMP_THREAD_LIMIT"] = "1"
-    prepared = _preprocess_image_for_ocr(img)
-    data: dict[str, Any] = pytesseract.image_to_data(
-        prepared,
-        lang=lang,
-        output_type=pytesseract.Output.DICT,
-        config="--psm 6",
-    )
-    words: list[str] = []
-    confs: list[float] = []
-    texts = data.get("text") or []
-    raw_confs = data.get("conf") or []
-    for txt, conf in zip(texts, raw_confs, strict=False):
-        cleaned = str(txt).strip()
-        if cleaned:
-            words.append(cleaned)
-        try:
-            c_val = float(conf)
-        except (TypeError, ValueError):
-            c_val = -1.0
-        if c_val >= 0.0:
-            confs.append(c_val / 100.0)
+    prepared = img if preprocessed else _preprocess_image_for_ocr(img)
+    try:
+        data: dict[str, Any] = pytesseract.image_to_data(
+            prepared,
+            lang=lang,
+            output_type=pytesseract.Output.DICT,
+            config="--psm 6",
+        )
+        words: list[str] = []
+        confs: list[float] = []
+        texts = data.get("text") or []
+        raw_confs = data.get("conf") or []
+        for txt, conf in zip(texts, raw_confs, strict=False):
+            cleaned = str(txt).strip()
+            if cleaned:
+                words.append(cleaned)
+            try:
+                c_val = float(conf)
+            except (TypeError, ValueError):
+                c_val = -1.0
+            if c_val >= 0.0:
+                confs.append(c_val / 100.0)
 
-    if not words:
-        fallback_txt = str(
+        if not words:
+            fallback_txt = str(
+                pytesseract.image_to_string(prepared, lang=lang, config="--psm 6") or ""
+            ).strip()
+            return fallback_txt, (sum(confs) / len(confs)) if confs else 0.0
+
+        # Reconstruct line-friendly text from Tesseract output
+        full_txt = str(
             pytesseract.image_to_string(prepared, lang=lang, config="--psm 6") or ""
         ).strip()
-        return fallback_txt, (sum(confs) / len(confs)) if confs else 0.0
+        if not full_txt:
+            full_txt = " ".join(words)
+        mean_conf = (sum(confs) / len(confs)) if confs else 0.75
+        return full_txt, mean_conf
+    finally:
+        if not preprocessed:
+            prepared.close()
 
-    # Reconstruct line-friendly text from Tesseract output
-    full_txt = str(pytesseract.image_to_string(prepared, lang=lang, config="--psm 6") or "").strip()
-    if not full_txt:
-        full_txt = " ".join(words)
-    mean_conf = (sum(confs) / len(confs)) if confs else 0.75
-    return full_txt, mean_conf
 
-
-def _run_rapidocr_on_image(img: Image.Image) -> tuple[str, float]:
+def _run_rapidocr_on_image(
+    img: Image.Image,
+    *,
+    preprocessed: bool = False,
+) -> tuple[str, float]:
     from rapidocr_onnxruntime import RapidOCR  # type: ignore[import-not-found]
 
     engine = RapidOCR()
-    result, _ = engine(_preprocess_image_for_ocr(img))
+    prepared = img if preprocessed else _preprocess_image_for_ocr(img)
+    try:
+        result, _ = engine(prepared)
+    finally:
+        if not preprocessed:
+            prepared.close()
     if not result:
         return "", 0.0
     lines: list[str] = []
@@ -114,9 +139,12 @@ def _ocr_sync(
         )
 
     def _tess_runner(img: Image.Image) -> tuple[str, float]:
-        return _run_tesseract_on_image(img, lang=lang)
+        return _run_tesseract_on_image(img, lang=lang, preprocessed=True)
 
-    runner = _run_rapidocr_on_image if engine_choice == "rapidocr" else _tess_runner
+    def _rapid_runner(img: Image.Image) -> tuple[str, float]:
+        return _run_rapidocr_on_image(img, preprocessed=True)
+
+    runner = _rapid_runner if engine_choice == "rapidocr" else _tess_runner
     engine_label: Literal["tesseract", "rapidocr"] = (
         "rapidocr" if engine_choice == "rapidocr" else "tesseract"
     )
@@ -136,9 +164,22 @@ def _ocr_sync(
             scale = dpi / 72.0
             for idx in range(start_page, end_page):
                 page = pdf[idx]
-                bitmap = page.render(scale=scale)
-                pil_img = bitmap.to_pil()
-                txt, conf = runner(pil_img)
+                try:
+                    bitmap = page.render(scale=scale, grayscale=True)
+                    try:
+                        pil_img = bitmap.to_pil()
+                        try:
+                            prepared = _preprocess_image_for_ocr(pil_img)
+                        finally:
+                            pil_img.close()
+                    finally:
+                        bitmap.close()
+                finally:
+                    page.close()
+                try:
+                    txt, conf = runner(prepared)
+                finally:
+                    prepared.close()
                 if txt:
                     page_texts.append(txt)
                 page_confs.append(conf)
@@ -151,10 +192,14 @@ def _ocr_sync(
         total_pages = 1
         if start_page == 0:
             with Image.open(io.BytesIO(raw_bytes)) as img:
-                txt, conf = runner(img)
-                if txt:
-                    page_texts.append(txt)
-                page_confs.append(conf)
+                prepared = _preprocess_image_for_ocr(img)
+            try:
+                txt, conf = runner(prepared)
+            finally:
+                prepared.close()
+            if txt:
+                page_texts.append(txt)
+            page_confs.append(conf)
             processed = 1
         else:
             processed = 0

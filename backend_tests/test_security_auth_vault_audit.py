@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import cbor2
 import httpx
 import pytest
+import uvicorn.logging
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from pydantic import ValidationError
@@ -1051,3 +1052,103 @@ def test_rate_limiter_bounded_and_log_scrubber_exc_info(runtime_bundle) -> None:
     vault.lock()
     with pytest.raises(VaultLockedError):
         vault.delete_secret("nonexistent")
+
+
+def test_log_scrubber_preserves_uvicorn_access_formatter_and_scrubs_args() -> None:
+    scrubber = LogScrubber()
+    scrubber.register_secret("vault_access_secret_4321")
+    filt = LogScrubberFilter(scrubber)
+    access_formatter = uvicorn.logging.AccessFormatter(
+        fmt='%(levelprefix)s %(client_addr)s - "%(request_line)s" %(status_code)s',
+        use_colors=False,
+    )
+
+    # 1. Clean watchdog GET /api/health 5-tuple formats without ValueError
+    health_rec = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("172.30.32.2:54321", "GET", "/api/health", "1.1", 200),
+        None,
+    )
+    assert filt.filter(health_rec) is True
+    assert filt.filter(health_rec) is True  # idempotent across propagated loggers/handlers
+    assert isinstance(health_rec.args, tuple)
+    assert len(health_rec.args) == 5
+    assert health_rec.args[4] == 200
+    health_line = access_formatter.format(health_rec)
+    assert '172.30.32.2:54321 - "GET /api/health HTTP/1.1" 200 OK' in health_line
+
+    # 2. Secrets in access log path/query are scrubbed while preserving 5-tuple unpacking
+    secret_rec = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        (
+            "172.30.32.2:54322",
+            "GET",
+            "/api/v1/calendar/vault_access_secret_4321/feed.ics?access_token=tok_leak_9876",
+            "1.1",
+            200,
+        ),
+        None,
+    )
+    assert filt.filter(secret_rec) is True
+    assert isinstance(secret_rec.args, tuple)
+    assert len(secret_rec.args) == 5
+    secret_line = access_formatter.format(secret_rec)
+    assert "vault_access_secret_4321" not in secret_line
+    assert "tok_leak_9876" not in secret_line
+    assert "200 OK" in secret_line
+    assert "[REDACTED]" in secret_line
+
+    # 3. Mapping record.args preserves dict structure and numeric values while scrubbing secrets
+    dict_rec = logging.LogRecord(
+        "sharehouse",
+        logging.INFO,
+        __file__,
+        1,
+        "user=%(user)s token=%(tok)s status=%(status)d",
+        {"user": "alice", "tok": "up:yeah:dict_secret_9876", "status": 201},
+        None,
+    )
+    assert filt.filter(dict_rec) is True
+    assert isinstance(dict_rec.args, dict)
+    assert dict_rec.args["status"] == 201
+    dict_msg = dict_rec.getMessage()
+    assert "dict_secret_9876" not in dict_msg
+    assert "user=alice" in dict_msg
+    assert "status=201" in dict_msg
+
+    # 4. Cross-boundary secrets split across msg and args never leak or raise TypeError
+    bearer_rec = logging.LogRecord(
+        "sharehouse",
+        logging.INFO,
+        __file__,
+        1,
+        "Authorization: Bearer %s",
+        ("unregistered_bearer_9876",),
+        None,
+    )
+    assert filt.filter(bearer_rec) is True
+    bearer_msg = bearer_rec.getMessage()
+    assert "unregistered_bearer_9876" not in bearer_msg
+    assert "Bearer [REDACTED]" in bearer_msg
+
+    password_rec = logging.LogRecord(
+        "sharehouse",
+        logging.INFO,
+        __file__,
+        1,
+        "Login failed password=%s",
+        ("raw_pass_9876",),
+        None,
+    )
+    assert filt.filter(password_rec) is True
+    password_msg = password_rec.getMessage()
+    assert "raw_pass_9876" not in password_msg
+    assert "[REDACTED]" in password_msg

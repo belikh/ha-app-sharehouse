@@ -1,10 +1,12 @@
-"""Centralized log scrubber masking credentials, tokens, and vaulted secret substrings."""
+"""Centralised log scrubber masking credentials, tokens, and vaulted secret substrings."""
 
 from __future__ import annotations
 
 import logging
 import re
 import threading
+from collections.abc import Mapping
+from typing import Any
 
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{6,}")
 _AUTH_HEADER_RE = re.compile(
@@ -56,13 +58,103 @@ class LogScrubberFilter(logging.Filter):
         super().__init__()
         self.scrubber = scrubber
 
+    def _scrub_value(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self.scrubber.scrub_text(value)
+        if isinstance(value, (int, float, bool, type(None))):
+            return value
+        if isinstance(value, bytes):
+            decoded = value.decode("utf-8", errors="replace")
+            scrubbed = self.scrubber.scrub_text(decoded)
+            return value if scrubbed == decoded else scrubbed.encode("utf-8")
+        if isinstance(value, tuple):
+            return tuple(self._scrub_value(item) for item in value)
+        if isinstance(value, list):
+            return [self._scrub_value(item) for item in value]
+        if isinstance(value, Mapping):
+            return {k: self._scrub_value(v) for k, v in value.items()}
+        raw = str(value)
+        scrubbed = self.scrubber.scrub_text(raw)
+        return value if scrubbed == raw else scrubbed
+
+    def _scrub_args(
+        self,
+        args: tuple[object, ...] | Mapping[str, object] | None,
+    ) -> tuple[object, ...] | dict[str, object] | None:
+        if args is None:
+            return None
+        if isinstance(args, Mapping):
+            return {k: self._scrub_value(v) for k, v in args.items()}
+        if isinstance(args, tuple):
+            return tuple(self._scrub_value(item) for item in args)
+        return (self._scrub_value(args),)
+
+    def _scrub_access_tuple(self, args: tuple[object, ...]) -> tuple[object, ...]:
+        """Scrub cross-boundary patterns on uvicorn.access 5-tuples without breaking unpacking."""
+        if len(args) != 5:
+            return args
+        client_addr, method, full_path, http_version, status_code = args
+        request_line = f"{method} {full_path}"
+        scrubbed_line = self.scrubber.scrub_text(request_line)
+        if scrubbed_line == request_line:
+            return args
+        parts = scrubbed_line.split(" ", 1)
+        new_method = parts[0]
+        new_path = parts[1] if len(parts) > 1 else "[REDACTED]"
+        return (client_addr, new_method, new_path, http_version, status_code)
+
     def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            rendered = record.getMessage()
-        except Exception:
-            rendered = str(record.msg)
-        record.msg = self.scrubber.scrub_text(rendered)
-        record.args = ()
+        raw_msg = record.msg if isinstance(record.msg, str) else str(record.msg)
+        candidate_msg = self.scrubber.scrub_text(raw_msg)
+
+        if "color_message" in record.__dict__ and isinstance(record.__dict__["color_message"], str):
+            record.__dict__["color_message"] = self.scrubber.scrub_text(
+                record.__dict__["color_message"]
+            )
+
+        if not record.args:
+            record.msg = candidate_msg
+        else:
+            candidate_args = self._scrub_args(record.args)
+            is_access_tuple = (
+                record.name == "uvicorn.access"
+                and isinstance(candidate_args, tuple)
+                and len(candidate_args) == 5
+            )
+            if is_access_tuple and isinstance(candidate_args, tuple):
+                candidate_args = self._scrub_access_tuple(candidate_args)
+
+            preserve_structured = False
+            if candidate_args is not None:
+                try:
+                    rendered = candidate_msg % candidate_args
+                except Exception:
+                    rendered = None
+                if rendered is not None and self.scrubber.scrub_text(rendered) == rendered:
+                    preserve_structured = True
+
+            if preserve_structured or is_access_tuple:
+                record.msg = candidate_msg
+                record.args = candidate_args
+                if "color_message" in record.__dict__ and isinstance(
+                    record.__dict__["color_message"], str
+                ):
+                    try:
+                        cm_rendered = record.__dict__["color_message"] % candidate_args
+                    except Exception:
+                        record.__dict__.pop("color_message", None)
+                    else:
+                        if self.scrubber.scrub_text(cm_rendered) != cm_rendered:
+                            record.__dict__.pop("color_message", None)
+            else:
+                try:
+                    original_rendered = record.getMessage()
+                except Exception:
+                    original_rendered = raw_msg
+                record.msg = self.scrubber.scrub_text(original_rendered)
+                record.args = ()
+                record.__dict__.pop("color_message", None)
+
         if record.exc_info and not record.exc_text:
             record.exc_text = logging.Formatter().formatException(record.exc_info)
         if record.exc_text:

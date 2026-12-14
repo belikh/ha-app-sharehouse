@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0
+
+- Complete the remaining 10 interactive OpenAPI flows in the frontend UI (bringing production coverage to 132/144 paths): Condition Reports & Inspection Checklists with inline attachment uploads/viewer, `.ics` calendar subscription listing and revocation, inline room and vendor profile editing, and promoted shared transaction split inspection, backed by 17 Vitest flow tests.
+- Add the Phase 2 Home Assistant HACS Companion Integration (`custom_components/sharehouse/` and `hacs.json`) communicating strictly via `Authorization: Bearer` on `:8097` (summary and per-resident sensors, calendar, supplies to-do list, RBAC-scoped Assist intents, and `sharehouse.import_energy_backfill` recorder statistics service).
+- Add Standalone Docker Compose mode (`docker-compose.standalone.yml`, `.env.standalone.example`, `STANDALONE_MODE=true` with `HA_URL` + `HA_LONG_LIVED_TOKEN` fallback), SQLite cold/hot backup and restore drills, and the HA Green / Raspberry Pi 4 soak benchmark script (`scripts/soak_benchmark.py`).
+- Add ShareHouse Home Assistant App Store branding artwork (`sharehouse/icon.png` and `sharehouse/logo.png`) and refresh shipped documentation (`README.md`, `sharehouse/README.md`, `sharehouse/DOCS.md`).
+- Fix `LogScrubberFilter` so structured `record.args` tuples and mappings (including `uvicorn.logging.AccessFormatter` 5-tuples on `/api/health` watchdog checks) format cleanly without `ValueError` while still redacting all secrets.
+- Render PDF OCR pages directly in 8-bit greyscale and close PDFium/Pillow page buffers deterministically before invoking Tesseract, cutting 300 DPI OCR peak RSS by ~74 MB on constrained 512 MB hosts.
+- Upgrade `vitest` to `^5.1.2` (resolving all open `@vitest/mocker` and `tinypool` Dependabot security alerts) and extend CI Ruff checks to `custom_components/` and `scripts/`.
+
 ## 1.0.4
 
 - Expand frontend UI coverage to 122/144 OpenAPI paths (dispute resolution, OCR remaining pages, bank webhook test and auto-triage rules CRUD/dry-run/apply, kitty contributions, ledger journal entries/reversals, financial exports, calendar/notice/poll/asset/rules-history actions, resident offboarding/onboarding-pack/session revocation, Microsoft Graph device code flow, and `.sharc` archive import) with Vitest flow tests.
