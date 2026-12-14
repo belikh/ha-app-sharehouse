@@ -10,12 +10,16 @@ import {
   History,
   MessageSquare,
   Paperclip,
+  Pause,
+  Play,
   Plus,
+  Search,
   ShieldCheck,
   Trash2,
   Utensils,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import { apiFetch, apiFetchBlob } from '../lib/ingress';
 import { formatShortDate } from '../lib/format';
@@ -32,18 +36,59 @@ import type {
   ConditionReport,
   ConditionReportType,
   ConditionStatus,
+  HaPowerMeterCandidate,
+  HaPowerMetersDiscoveryResponse,
   HouseRulesDocument,
   HouseSettings,
   HouseholdAsset,
   InspectionChecklist,
   MaintenanceTicket,
   MealPlan,
+  MeterKind,
   Poll,
+  ResidentPowerMeter,
   ResidentPrivacySettings,
   Room,
   SensorTransparencyResponse,
 } from '../lib/types';
 import { ErrorBanner } from '../components/ErrorBanner';
+
+const HA_ENTITY_ID_RE = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+
+const METER_KIND_LABELS: Record<MeterKind, string> = {
+  energy_kwh: 'Energy (kWh/Wh)',
+  power_w: 'Power (W/kW)',
+};
+
+const SENSOR_SOURCE_LABELS: Record<string, string> = {
+  resident_power_meter: 'Personal device',
+  room_submeter: 'Room sub-meter',
+  privacy_opt_in: 'Opt-in sensor',
+  presence: 'Presence',
+};
+
+function parsePercentToBps(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d{1,2})?$/.test(trimmed)) return null;
+  const [wholeStr, fracStr = ''] = trimmed.split('.');
+  const bps = Number.parseInt(wholeStr, 10) * 100 + Number.parseInt(fracStr.padEnd(2, '0'), 10);
+  if (!Number.isInteger(bps) || bps < 100 || bps > 10000) return null;
+  return bps;
+}
+
+function formatBpsPercent(bps: number): string {
+  const whole = Math.floor(bps / 100);
+  const rem = bps % 100;
+  if (rem === 0) return `${whole}%`;
+  return `${whole}.${String(rem).padStart(2, '0').replace(/0+$/, '')}%`;
+}
+
+function formatBpsInput(bps: number): string {
+  const whole = Math.floor(bps / 100);
+  const rem = bps % 100;
+  if (rem === 0) return String(whole);
+  return `${whole}.${String(rem).padStart(2, '0').replace(/0+$/, '')}`;
+}
 
 interface HouseHubPageProps {
   me: AuthMeResponse;
@@ -123,6 +168,16 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
   const [assetServiceNote, setAssetServiceNote] = useState<Record<string, string>>({});
   const [sensors, setSensors] = useState<SensorTransparencyResponse | null>(null);
   const [myPrivacy, setMyPrivacy] = useState<ResidentPrivacySettings | null>(null);
+  const [myPowerMeters, setMyPowerMeters] = useState<ResidentPowerMeter[]>([]);
+  const [haDiscovery, setHaDiscovery] = useState<HaPowerMetersDiscoveryResponse | null>(null);
+  const [discoveringMeters, setDiscoveringMeters] = useState(false);
+  const [discoverySearch, setDiscoverySearch] = useState('');
+  const [myMeterEntityId, setMyMeterEntityId] = useState('');
+  const [myMeterLabel, setMyMeterLabel] = useState('');
+  const [myMeterKind, setMyMeterKind] = useState<MeterKind>('energy_kwh');
+  const [myMeterUnit, setMyMeterUnit] = useState('');
+  const [myMeterSharePct, setMyMeterSharePct] = useState('100');
+  const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [auditVerify, setAuditVerify] = useState<AuditVerifyResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -204,12 +259,16 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
           setAssets(Array.isArray(a) ? a : []);
         }
       } else if (tab === 'privacy' && !isGuest) {
-        const [s, p] = await Promise.all([
+        const [s, p, pm] = await Promise.all([
           apiFetch<SensorTransparencyResponse>('/api/v1/privacy/sensors'),
           apiFetch<ResidentPrivacySettings>('/api/v1/privacy/me'),
+          apiFetch<{ items?: ResidentPowerMeter[] }>(
+            `/api/v1/power-meters?resident_id=${encodeURIComponent(me.resident_id)}&include_inactive=true`
+          ),
         ]);
         setSensors(s);
         setMyPrivacy(p);
+        setMyPowerMeters(Array.isArray(pm?.items) ? pm.items : []);
       } else if (tab === 'audit' && !isGuest) {
         const [ev, ver] = await Promise.all([
           apiFetch<{ total: number; items: AuditEvent[] }>('/api/v1/audit/events?limit=50'),
@@ -221,7 +280,7 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load House Hub data.');
     }
-  }, [tab, isGuest]);
+  }, [tab, isGuest, me.resident_id]);
 
   useEffect(() => {
     loadTab();
@@ -473,6 +532,178 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
       setError(err instanceof Error ? err.message : 'Failed to update sub-meter opt-in.');
     }
   };
+
+  const syncMyDiscoveryAttribution = (
+    action: 'upsert' | 'delete',
+    meter: ResidentPowerMeter | { id: string; ha_entity_id?: string }
+  ) => {
+    setHaDiscovery((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        entities: prev.entities.map((ent) => {
+          const withoutMeter = ent.already_attributed_to.filter((a) => a.meter_id !== meter.id);
+          if (
+            action === 'upsert' &&
+            'resident_id' in meter &&
+            meter.is_active &&
+            ent.entity_id.toLowerCase() === meter.ha_entity_id.toLowerCase()
+          ) {
+            return {
+              ...ent,
+              already_attributed_to: [
+                ...withoutMeter,
+                {
+                  meter_id: meter.id,
+                  resident_id: meter.resident_id,
+                  resident_name: meter.resident_name,
+                  attribution_pct_bps: meter.attribution_pct_bps,
+                },
+              ],
+            };
+          }
+          return { ...ent, already_attributed_to: withoutMeter };
+        }),
+      };
+    });
+  };
+
+  const discoverMyHaPowerMeters = async () => {
+    setDiscoveringMeters(true);
+    setError(null);
+    try {
+      const res = await apiFetch<HaPowerMetersDiscoveryResponse>('/api/v1/ha/power-meters');
+      setHaDiscovery({
+        available: Boolean(res?.available),
+        reason: res?.reason ?? null,
+        entities: Array.isArray(res?.entities) ? res.entities : [],
+      });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to discover Home Assistant power sensors.');
+    } finally {
+      setDiscoveringMeters(false);
+    }
+  };
+
+  const selectDiscoveredMyMeter = (entity: HaPowerMeterCandidate) => {
+    setError(null);
+    setMyMeterEntityId(entity.entity_id);
+    setMyMeterLabel(entity.friendly_name || entity.entity_id);
+    setMyMeterKind(entity.suggested_meter_kind);
+    setMyMeterUnit(entity.unit_of_measurement ?? '');
+    const allocatedBps = entity.already_attributed_to.reduce(
+      (sum, item) => sum + item.attribution_pct_bps,
+      0
+    );
+    const remainingBps = 10000 - allocatedBps;
+    if (remainingBps >= 100 && remainingBps < 10000) {
+      setMyMeterSharePct(formatBpsInput(remainingBps));
+    } else {
+      setMyMeterSharePct('100');
+    }
+  };
+
+  const addMyPowerMeter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const entityId = myMeterEntityId.trim().toLowerCase();
+    const label = myMeterLabel.trim();
+    const bps = parsePercentToBps(myMeterSharePct);
+    if (!HA_ENTITY_ID_RE.test(entityId)) {
+      setError('Enter a valid Home Assistant entity ID (for example, sensor.bedroom_heater_kwh).');
+      return;
+    }
+    if (!label) {
+      setError('Device label is required.');
+      return;
+    }
+    if (bps === null) {
+      setError('Attribution share must be between 1% and 100% (up to 2 decimal places).');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setPrivacyNotice(null);
+    try {
+      const created = await apiFetch<ResidentPowerMeter>('/api/v1/power-meters', {
+        method: 'POST',
+        body: {
+          resident_id: me.resident_id,
+          ha_entity_id: entityId,
+          device_label: label,
+          meter_kind: myMeterKind,
+          unit_of_measurement: myMeterUnit.trim() || null,
+          attribution_pct_bps: bps,
+        },
+      });
+      if (created?.id) {
+        syncMyDiscoveryAttribution('upsert', created);
+      }
+      setMyMeterEntityId('');
+      setMyMeterLabel('');
+      setMyMeterKind('energy_kwh');
+      setMyMeterUnit('');
+      setMyMeterSharePct('100');
+      setPrivacyNotice(`Added ${created?.device_label ?? label} to your attributed devices.`);
+      await loadTab();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to attribute power-metered device.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleMyPowerMeterActive = async (meter: ResidentPowerMeter) => {
+    setBusy(true);
+    setError(null);
+    setPrivacyNotice(null);
+    try {
+      const updated = await apiFetch<ResidentPowerMeter>(
+        `/api/v1/power-meters/${encodeURIComponent(meter.id)}`,
+        {
+          method: 'PATCH',
+          body: { is_active: !meter.is_active },
+        }
+      );
+      if (updated?.id) {
+        syncMyDiscoveryAttribution('upsert', updated);
+      }
+      setPrivacyNotice(`${meter.is_active ? 'Paused' : 'Resumed'} ${meter.device_label}.`);
+      await loadTab();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update device status.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeMyPowerMeter = async (meter: ResidentPowerMeter) => {
+    setBusy(true);
+    setError(null);
+    setPrivacyNotice(null);
+    try {
+      await apiFetch<{ deleted: boolean; id: string }>(
+        `/api/v1/power-meters/${encodeURIComponent(meter.id)}`,
+        { method: 'DELETE' }
+      );
+      syncMyDiscoveryAttribution('delete', meter);
+      setPrivacyNotice(`Removed ${meter.device_label} from your attributed devices.`);
+      await loadTab();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to remove device.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const filteredMyDiscoveredEntities = (haDiscovery?.entities ?? []).filter((ent) => {
+    const q = discoverySearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      ent.friendly_name.toLowerCase().includes(q) ||
+      ent.entity_id.toLowerCase().includes(q) ||
+      (ent.unit_of_measurement ?? '').toLowerCase().includes(q)
+    );
+  });
 
   const tabs: Array<{ id: HubTab; label: string; icon: typeof Calendar; show: boolean }> = [
     { id: 'calendar', label: 'Calendar & Meals', icon: Calendar, show: true },
@@ -1427,14 +1658,335 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
             )}
           </div>
 
+          <div className="sh-card p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold flex items-center gap-2">
+                  <Zap className="h-4 w-4" style={{ color: 'var(--sh-accent)' }} />
+                  My Attributed Power-Metered Devices ({myPowerMeters.length})
+                </h2>
+                <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+                  Attribute your own Home Assistant energy (kWh/Wh) or power (W/kW) sensors to yourself, or pause and remove them whenever you choose.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={discoveringMeters}
+                onClick={discoverMyHaPowerMeters}
+                className="sh-btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5"
+              >
+                <Search className="h-3.5 w-3.5" />
+                {discoveringMeters ? 'Discovering...' : 'Discover HA Power/Energy Sensors'}
+              </button>
+            </div>
+
+            {privacyNotice && (
+              <div
+                className="p-2.5 rounded text-xs"
+                style={{ backgroundColor: 'var(--sh-success-soft)', color: 'var(--sh-success)' }}
+              >
+                {privacyNotice}
+              </div>
+            )}
+
+            {haDiscovery && (
+              <div
+                className="rounded border p-3 space-y-2"
+                style={{ borderColor: 'var(--sh-border)', backgroundColor: 'var(--sh-surface-muted)' }}
+              >
+                {!haDiscovery.available ? (
+                  <div
+                    className="p-2.5 rounded text-xs"
+                    style={{ backgroundColor: 'var(--sh-warn-soft)', color: 'var(--sh-warn)' }}
+                  >
+                    <span className="font-semibold">Home Assistant sensor discovery unavailable.</span>{' '}
+                    {haDiscovery.reason || 'You can still enter a sensor.* entity ID manually below.'}
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      className="sh-input text-xs"
+                      aria-label="Filter discovered HA sensors for my devices"
+                      placeholder="Search HA sensors by name, entity ID, or unit..."
+                      value={discoverySearch}
+                      onChange={(e) => setDiscoverySearch(e.target.value)}
+                    />
+                    {filteredMyDiscoveredEntities.length === 0 ? (
+                      <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+                        No matching Home Assistant power or energy sensors found.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                        {filteredMyDiscoveredEntities.map((ent) => (
+                          <div
+                            key={ent.entity_id}
+                            className="p-2 rounded border text-xs flex flex-wrap items-center justify-between gap-2"
+                            style={{
+                              borderColor: 'var(--sh-border)',
+                              backgroundColor: 'var(--sh-surface)',
+                            }}
+                          >
+                            <div className="space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold">{ent.friendly_name}</span>
+                                <span className="font-mono" style={{ color: 'var(--sh-text-muted)' }}>
+                                  {ent.entity_id}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 font-mono">
+                                <span
+                                  className="px-1.5 py-0.5 rounded"
+                                  style={{
+                                    backgroundColor: 'var(--sh-info-soft)',
+                                    color: 'var(--sh-info)',
+                                  }}
+                                >
+                                  {METER_KIND_LABELS[ent.suggested_meter_kind]}
+                                </span>
+                                {ent.current_state !== null && (
+                                  <span style={{ color: 'var(--sh-text-muted)' }}>
+                                    {ent.current_state}
+                                    {ent.unit_of_measurement ? ` ${ent.unit_of_measurement}` : ''}
+                                  </span>
+                                )}
+                                {ent.already_attributed_to.map((attr) => (
+                                  <span
+                                    key={attr.meter_id}
+                                    className="px-1.5 py-0.5 rounded"
+                                    style={{
+                                      backgroundColor: 'var(--sh-success-soft)',
+                                      color: 'var(--sh-success)',
+                                    }}
+                                  >
+                                    {attr.resident_name} {formatBpsPercent(attr.attribution_pct_bps)}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => selectDiscoveredMyMeter(ent)}
+                              className="sh-btn-secondary px-2.5 py-1 text-xs"
+                              aria-label={`Select my sensor ${ent.entity_id}`}
+                            >
+                              Select
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            <form
+              onSubmit={addMyPowerMeter}
+              className="rounded border p-3 space-y-2"
+              style={{ borderColor: 'var(--sh-border)', backgroundColor: 'var(--sh-surface-muted)' }}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                <div>
+                  <label className="text-xs font-medium block mb-1">HA Entity ID</label>
+                  <input
+                    className="sh-input text-xs font-mono"
+                    aria-label="My power meter HA entity ID"
+                    placeholder="sensor.bedroom_heater_kwh"
+                    value={myMeterEntityId}
+                    onChange={(e) => setMyMeterEntityId(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Device Label</label>
+                  <input
+                    className="sh-input text-xs"
+                    aria-label="My power meter device label"
+                    placeholder="e.g. Bedroom Heater"
+                    value={myMeterLabel}
+                    onChange={(e) => setMyMeterLabel(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Meter Type</label>
+                  <select
+                    className="sh-input text-xs"
+                    aria-label="My power meter type"
+                    value={myMeterKind}
+                    onChange={(e) => setMyMeterKind(e.target.value as MeterKind)}
+                  >
+                    <option value="energy_kwh">Energy (kWh/Wh)</option>
+                    <option value="power_w">Power (W/kW)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Unit (optional)</label>
+                  <input
+                    className="sh-input text-xs font-mono"
+                    aria-label="My power meter unit"
+                    placeholder="kWh, W"
+                    value={myMeterUnit}
+                    onChange={(e) => setMyMeterUnit(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Share (% · 1–100)</label>
+                  <input
+                    className="sh-input text-xs font-mono"
+                    type="number"
+                    min={1}
+                    max={100}
+                    step="0.01"
+                    aria-label="My power meter share percent"
+                    value={myMeterSharePct}
+                    onChange={(e) => setMyMeterSharePct(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="sh-btn-primary px-3 py-1.5 text-xs inline-flex items-center gap-1"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add Device
+                </button>
+              </div>
+            </form>
+
+            {myPowerMeters.length === 0 ? (
+              <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+                You have not attributed any power-metered devices yet.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {myPowerMeters.map((meter) => (
+                  <div
+                    key={meter.id}
+                    className="p-2.5 rounded text-xs flex flex-wrap items-center justify-between gap-2"
+                    style={{ backgroundColor: 'var(--sh-surface-muted)' }}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold">{meter.device_label}</span>
+                        <span className="font-mono" style={{ color: 'var(--sh-text-muted)' }}>
+                          {meter.ha_entity_id}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono">
+                        <span
+                          className="px-1.5 py-0.5 rounded"
+                          style={{ backgroundColor: 'var(--sh-info-soft)', color: 'var(--sh-info)' }}
+                        >
+                          {METER_KIND_LABELS[meter.meter_kind]}
+                          {meter.unit_of_measurement ? ` · ${meter.unit_of_measurement}` : ''}
+                        </span>
+                        <span
+                          className="px-1.5 py-0.5 rounded"
+                          style={{ backgroundColor: 'var(--sh-accent-soft)', color: 'var(--sh-text)' }}
+                        >
+                          {formatBpsPercent(meter.attribution_pct_bps)}
+                          {meter.attribution_pct_bps < 10000 ? ' shared' : ''}
+                        </span>
+                        <span
+                          className="px-1.5 py-0.5 rounded"
+                          style={
+                            meter.is_active
+                              ? { backgroundColor: 'var(--sh-success-soft)', color: 'var(--sh-success)' }
+                              : { backgroundColor: 'var(--sh-warn-soft)', color: 'var(--sh-warn)' }
+                          }
+                        >
+                          {meter.is_active ? 'Active' : 'Paused'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => toggleMyPowerMeterActive(meter)}
+                        className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+                        aria-label={`${meter.is_active ? 'Pause' : 'Resume'} my device ${meter.device_label}`}
+                      >
+                        {meter.is_active ? (
+                          <>
+                            <Pause className="h-3 w-3" /> Pause
+                          </>
+                        ) : (
+                          <>
+                            <Play className="h-3 w-3" /> Resume
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => removeMyPowerMeter(meter)}
+                        className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+                        style={{ color: 'var(--sh-danger)' }}
+                        aria-label={`Remove my device ${meter.device_label}`}
+                      >
+                        <Trash2 className="h-3 w-3" /> Remove
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="sh-card p-4 space-y-2">
             <h2 className="text-sm font-semibold">Sensor-Binding Transparency Ledger (Symmetric Visibility)</h2>
             {!sensors || sensors.bindings.length === 0 ? (
               <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>Zero Home Assistant sensors currently bound to ShareHouse.</p>
             ) : (
-              sensors.bindings.map((b) => (
-                <div key={b.entity_id} className="p-2 rounded text-xs font-mono" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
-                  {b.entity_id} · {b.purpose} · Retention: {b.retention_policy}
+              sensors.bindings.map((b, idx) => (
+                <div
+                  key={`${b.entity_id}-${b.opt_in_owner_resident_id ?? 'house'}-${b.source ?? idx}`}
+                  className="p-2.5 rounded text-xs space-y-1"
+                  style={{ backgroundColor: 'var(--sh-surface-muted)' }}
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {b.device_label && <span className="font-semibold">{b.device_label}</span>}
+                    <span className="font-mono">{b.entity_id}</span>
+                    {b.resident_name && (
+                      <span
+                        className="px-1.5 py-0.5 rounded font-mono"
+                        style={{ backgroundColor: 'var(--sh-accent-soft)', color: 'var(--sh-text)' }}
+                      >
+                        {b.resident_name}
+                      </span>
+                    )}
+                    {b.attribution_pct_bps !== null && b.attribution_pct_bps !== undefined && (
+                      <span
+                        className="px-1.5 py-0.5 rounded font-mono"
+                        style={{ backgroundColor: 'var(--sh-success-soft)', color: 'var(--sh-success)' }}
+                      >
+                        {formatBpsPercent(b.attribution_pct_bps)}
+                      </span>
+                    )}
+                    {b.meter_kind && (
+                      <span
+                        className="px-1.5 py-0.5 rounded font-mono"
+                        style={{ backgroundColor: 'var(--sh-info-soft)', color: 'var(--sh-info)' }}
+                      >
+                        {METER_KIND_LABELS[b.meter_kind]}
+                      </span>
+                    )}
+                    {b.source && (
+                      <span
+                        className="px-1.5 py-0.5 rounded font-mono"
+                        style={{ backgroundColor: 'var(--sh-surface)', color: 'var(--sh-text-muted)' }}
+                      >
+                        {SENSOR_SOURCE_LABELS[b.source] ?? b.source}
+                      </span>
+                    )}
+                  </div>
+                  <div className="font-mono" style={{ color: 'var(--sh-text-muted)' }}>
+                    {b.purpose} · Retention: {b.retention_policy}
+                  </div>
                 </div>
               ))
             )}

@@ -1087,4 +1087,769 @@ describe('Frontend Page Flows', () => {
     await flush();
     expect(container.textContent).toContain('Hide Splits');
   });
+
+  it('SettingsPage: discovers HA power/energy sensors, attributes multiple devices (energy, power, shared 50%), edits inline, toggles, and deletes', async () => {
+    const residents = [
+      { id: 'res_admin', display_name: 'Alice Admin', full_name: 'Alice Admin', role: 'admin', is_active: true, ha_user_id: 'ha_admin', occupancies: [] },
+      { id: 'res_bob', display_name: 'Bob Member', full_name: 'Bob Member', role: 'member', is_active: true, ha_user_id: 'ha_bob', occupancies: [] },
+    ];
+    let meters: Array<Record<string, unknown>> = [];
+    let nextId = 1;
+
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/api/v1/system/info')) {
+        return jsonResponse({ version: '1.1.0', vault_locked: false, backup_mode: 'hot', external_portal_enabled: false });
+      }
+      if (url.endsWith('/api/v1/residents')) return jsonResponse(residents);
+      if (url.endsWith('/api/v1/email/accounts')) return jsonResponse([]);
+      if (url.endsWith('/api/v1/vendors')) return jsonResponse([]);
+      if (url.endsWith('/api/v1/rooms')) return jsonResponse([]);
+      if (url.endsWith('/api/v1/vault')) return jsonResponse([]);
+      if (url.endsWith('/api/v1/ha/power-meters') && method === 'GET') {
+        return jsonResponse({
+          available: true,
+          reason: null,
+          entities: [
+            {
+              entity_id: 'sensor.alice_pc_energy',
+              friendly_name: 'Gaming PC Energy',
+              device_class: 'energy',
+              state_class: 'total_increasing',
+              unit_of_measurement: 'kWh',
+              current_state: '142.5',
+              suggested_meter_kind: 'energy_kwh',
+              already_attributed_to: [],
+            },
+            {
+              entity_id: 'sensor.alice_heater_power',
+              friendly_name: 'Desk Heater Power',
+              device_class: 'power',
+              state_class: 'measurement',
+              unit_of_measurement: 'W',
+              current_state: '950',
+              suggested_meter_kind: 'power_w',
+              already_attributed_to: [],
+            },
+            {
+              entity_id: 'sensor.lounge_ac_energy',
+              friendly_name: 'Lounge Aircon Energy',
+              device_class: 'energy',
+              state_class: 'total_increasing',
+              unit_of_measurement: 'kWh',
+              current_state: '310.2',
+              suggested_meter_kind: 'energy_kwh',
+              already_attributed_to: [
+                {
+                  meter_id: 'pm_existing_alice',
+                  resident_id: 'res_admin',
+                  resident_name: 'Alice Admin',
+                  attribution_pct_bps: 5000,
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.includes('/api/v1/power-meters?include_inactive=true') && method === 'GET') {
+        return jsonResponse({ items: meters });
+      }
+      if (url.endsWith('/api/v1/power-meters') && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const targetRes = residents.find((r) => r.id === body.resident_id) ?? residents[0];
+        const created = {
+          id: `pm_${nextId++}`,
+          resident_id: targetRes.id,
+          resident_name: targetRes.display_name,
+          ha_entity_id: body.ha_entity_id,
+          device_label: body.device_label,
+          meter_kind: body.meter_kind ?? 'energy_kwh',
+          unit_of_measurement: body.unit_of_measurement ?? null,
+          attribution_pct_bps: body.attribution_pct_bps ?? 10000,
+          is_active: true,
+          created_by_resident_id: 'res_admin',
+          created_at: '2026-12-14T00:00:00Z',
+          updated_at: '2026-12-14T00:00:00Z',
+        };
+        meters = [...meters, created];
+        return jsonResponse(created, 201);
+      }
+      const patchMatch = /\/api\/v1\/power-meters\/([^/?]+)$/.exec(url);
+      if (patchMatch && method === 'PATCH') {
+        const meterId = patchMatch[1];
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        meters = meters.map((m) => {
+          if (m.id !== meterId) return m;
+          const nextResId = (body.resident_id as string | undefined) ?? (m.resident_id as string);
+          const nextRes = residents.find((r) => r.id === nextResId);
+          return {
+            ...m,
+            ...body,
+            resident_id: nextResId,
+            resident_name: nextRes?.display_name ?? m.resident_name,
+          };
+        });
+        return jsonResponse(meters.find((m) => m.id === meterId) ?? {});
+      }
+      if (patchMatch && method === 'DELETE') {
+        const meterId = patchMatch[1];
+        meters = meters.filter((m) => m.id !== meterId);
+        return jsonResponse({ deleted: true, id: meterId });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await act(async () => {
+      root.render(
+        <ThemeProvider>
+          <SettingsPage me={ADMIN_ME} house={HOUSE} onHouseUpdated={() => {}} />
+        </ThemeProvider>
+      );
+    });
+    await flush();
+
+    expect(container.textContent).toContain('Power-Metered Devices → Residents (0)');
+    expect(container.textContent).toContain('Room sub-meters are optional room-level fallbacks');
+
+    // Discover HA Power/Energy Sensors
+    const discoverBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Discover HA Power/Energy Sensors')
+    );
+    expect(discoverBtn).toBeTruthy();
+    await act(async () => {
+      discoverBtn!.click();
+    });
+    await flush();
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/ha/power-meters'),
+      expect.objectContaining({ method: 'GET' })
+    );
+    expect(container.textContent).toContain('Gaming PC Energy');
+    expect(container.textContent).toContain('Desk Heater Power');
+    expect(container.textContent).toContain('Alice Admin 50%');
+
+    // Filter discovery picker
+    const filterInput = container.querySelector(
+      'input[aria-label="Filter discovered HA power sensors"]'
+    ) as HTMLInputElement;
+    await act(async () => {
+      setInputValue(filterInput, 'Gaming PC');
+    });
+    expect(container.textContent).toContain('sensor.alice_pc_energy');
+    expect(container.textContent).not.toContain('sensor.alice_heater_power');
+    await act(async () => {
+      setInputValue(filterInput, '');
+    });
+
+    // 1. Attribute energy sensor to Alice Admin (100%)
+    const selectPcBtn = container.querySelector(
+      'button[aria-label="Select sensor sensor.alice_pc_energy"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      selectPcBtn.click();
+    });
+    const entityInput = container.querySelector('input[aria-label="Power meter HA entity ID"]') as HTMLInputElement;
+    const labelInput = container.querySelector('input[aria-label="Power meter device label"]') as HTMLInputElement;
+    expect(entityInput.value).toBe('sensor.alice_pc_energy');
+    expect(labelInput.value).toBe('Gaming PC Energy');
+
+    const submitBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Attribute Device')
+    );
+    await act(async () => {
+      submitBtn!.click();
+    });
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/power-meters'),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          resident_id: 'res_admin',
+          ha_entity_id: 'sensor.alice_pc_energy',
+          device_label: 'Gaming PC Energy',
+          meter_kind: 'energy_kwh',
+          unit_of_measurement: 'kWh',
+          attribution_pct_bps: 10000,
+        }),
+      })
+    );
+
+    // 2. Attribute power (W) sensor as a second device for Alice Admin
+    const selectHeaterBtn = container.querySelector(
+      'button[aria-label="Select sensor sensor.alice_heater_power"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      selectHeaterBtn.click();
+    });
+    const kindSelect = container.querySelector('select[aria-label="Power meter type"]') as HTMLSelectElement;
+    expect(kindSelect.value).toBe('power_w');
+    await act(async () => {
+      submitBtn!.click();
+    });
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/power-meters'),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          resident_id: 'res_admin',
+          ha_entity_id: 'sensor.alice_heater_power',
+          device_label: 'Desk Heater Power',
+          meter_kind: 'power_w',
+          unit_of_measurement: 'W',
+          attribution_pct_bps: 10000,
+        }),
+      })
+    );
+    expect(container.textContent).toContain('(2 devices)');
+
+    // 3. Attribute shared 50% Lounge Aircon to Bob Member
+    const selectAcBtn = container.querySelector(
+      'button[aria-label="Select sensor sensor.lounge_ac_energy"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      selectAcBtn.click();
+    });
+    const residentSelect = container.querySelector(
+      'select[aria-label="Attribute meter to resident"]'
+    ) as HTMLSelectElement;
+    const shareInput = container.querySelector(
+      'input[aria-label="Power meter attribution share percent"]'
+    ) as HTMLInputElement;
+    expect(shareInput.value).toBe('50');
+    await act(async () => {
+      setSelectValue(residentSelect, 'res_bob');
+    });
+    await act(async () => {
+      submitBtn!.click();
+    });
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/power-meters'),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          resident_id: 'res_bob',
+          ha_entity_id: 'sensor.lounge_ac_energy',
+          device_label: 'Lounge Aircon Energy',
+          meter_kind: 'energy_kwh',
+          unit_of_measurement: 'kWh',
+          attribution_pct_bps: 5000,
+        }),
+      })
+    );
+    expect(container.textContent).toContain('50% shared');
+
+    // 4. Inline edit Gaming PC Energy -> rename, update share to 75%, reassign to Bob
+    const editPcBtn = container.querySelector(
+      'button[aria-label="Edit meter Gaming PC Energy"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      editPcBtn.click();
+    });
+    const editResSelect = container.querySelector('select[aria-label="Edit meter resident"]') as HTMLSelectElement;
+    const editLabelInput = container.querySelector('input[aria-label="Edit meter device label"]') as HTMLInputElement;
+    const editShareInput = container.querySelector('input[aria-label="Edit meter share percent"]') as HTMLInputElement;
+    await act(async () => {
+      setSelectValue(editResSelect, 'res_bob');
+      setInputValue(editLabelInput, 'Shared Workstation');
+      setInputValue(editShareInput, '75');
+    });
+    const saveMeterBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Save Device'
+    );
+    await act(async () => {
+      saveMeterBtn!.click();
+    });
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/power-meters/pm_1'),
+      expect.objectContaining({
+        method: 'PATCH',
+        body: expect.stringContaining('"attribution_pct_bps":7500'),
+      })
+    );
+    expect(container.textContent).toContain('Shared Workstation');
+
+    // 5. Pause Desk Heater Power via PATCH
+    const pauseHeaterBtn = container.querySelector(
+      'button[aria-label="Pause meter Desk Heater Power"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      pauseHeaterBtn.click();
+    });
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/power-meters/pm_2'),
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: false }),
+      })
+    );
+    expect(container.textContent).toContain('Paused');
+
+    // 6. Delete Desk Heater Power via DELETE
+    const deleteHeaterBtn = container.querySelector(
+      'button[aria-label="Delete meter Desk Heater Power"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      deleteHeaterBtn.click();
+    });
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/power-meters/pm_2'),
+      expect.objectContaining({ method: 'DELETE' })
+    );
+    expect(container.textContent).toContain('Power-Metered Devices → Residents (2)');
+    expect(container.textContent).toContain('Removed Desk Heater Power.');
+    expect(container.textContent).toContain('Bob Member 75%');
+    expect(container.querySelector('button[aria-label="Delete meter Desk Heater Power"]')).toBeNull();
+  });
+
+  it('HouseHubPage: Privacy tab supports self-service power-meter attribution, pause/remove, offline fallback, and enriched Transparency Ledger', async () => {
+    const memberMe: AuthMeResponse = {
+      ...ADMIN_ME,
+      resident_id: 'res_bob',
+      ha_user_id: 'ha_bob',
+      display_name: 'Bob Member',
+      role: 'member',
+    };
+    let myMeters: Array<Record<string, unknown>> = [];
+    let haAvailable = false;
+
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/api/v1/calendar/events')) return jsonResponse([]);
+      if (url.endsWith('/api/v1/meals')) return jsonResponse([]);
+      if (url.endsWith('/api/v1/calendar/subscriptions')) return jsonResponse([]);
+      if (url.endsWith('/api/v1/privacy/me')) {
+        return jsonResponse({
+          resident_id: 'res_bob',
+          presence_away_opt_in: false,
+          presence_status: 'HOME',
+          submeter_attribution_opt_in: true,
+          ha_submeter_entity_ids: [],
+        });
+      }
+      if (url.endsWith('/api/v1/privacy/sensors')) {
+        return jsonResponse({
+          bindings: [
+            {
+              entity_id: 'sensor.lounge_ac_energy',
+              domain: 'sensor',
+              purpose: 'Per-resident power meter attribution',
+              retention_policy: '90d',
+              opt_in_owner_resident_id: 'res_admin',
+              device_label: 'Lounge Aircon',
+              resident_name: 'Alice Admin',
+              meter_kind: 'energy_kwh',
+              attribution_pct_bps: 5000,
+              source: 'resident_power_meter',
+            },
+            ...myMeters
+              .filter((m) => Boolean(m.is_active))
+              .map((m) => ({
+                entity_id: m.ha_entity_id,
+                domain: 'sensor',
+                purpose: 'Per-resident power meter attribution',
+                retention_policy: '90d',
+                opt_in_owner_resident_id: 'res_bob',
+                device_label: m.device_label,
+                resident_name: 'Bob Member',
+                meter_kind: m.meter_kind,
+                attribution_pct_bps: m.attribution_pct_bps,
+                source: 'resident_power_meter',
+              })),
+          ],
+        });
+      }
+      if (url.includes('/api/v1/power-meters?resident_id=res_bob&include_inactive=true') && method === 'GET') {
+        return jsonResponse({ items: myMeters });
+      }
+      if (url.endsWith('/api/v1/ha/power-meters') && method === 'GET') {
+        if (!haAvailable) {
+          return jsonResponse({
+            available: false,
+            reason: 'Home Assistant Core API token not configured',
+            entities: [],
+          });
+        }
+        return jsonResponse({
+          available: true,
+          reason: null,
+          entities: [
+            {
+              entity_id: 'sensor.bob_monitor_power',
+              friendly_name: 'Studio Monitor Power',
+              device_class: 'power',
+              state_class: 'measurement',
+              unit_of_measurement: 'W',
+              current_state: '185',
+              suggested_meter_kind: 'power_w',
+              already_attributed_to: [],
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/api/v1/power-meters') && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const created = {
+          id: `pm_bob_${myMeters.length + 1}`,
+          resident_id: 'res_bob',
+          resident_name: 'Bob Member',
+          ha_entity_id: body.ha_entity_id,
+          device_label: body.device_label,
+          meter_kind: body.meter_kind ?? 'energy_kwh',
+          unit_of_measurement: body.unit_of_measurement ?? null,
+          attribution_pct_bps: body.attribution_pct_bps ?? 10000,
+          is_active: true,
+          created_by_resident_id: 'res_bob',
+          created_at: '2026-12-14T00:00:00Z',
+          updated_at: '2026-12-14T00:00:00Z',
+        };
+        myMeters = [...myMeters, created];
+        return jsonResponse(created, 201);
+      }
+      const idMatch = /\/api\/v1\/power-meters\/([^/?]+)$/.exec(url);
+      if (idMatch && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        myMeters = myMeters.map((m) => (m.id === idMatch[1] ? { ...m, ...body } : m));
+        return jsonResponse(myMeters.find((m) => m.id === idMatch[1]) ?? {});
+      }
+      if (idMatch && method === 'DELETE') {
+        myMeters = myMeters.filter((m) => m.id !== idMatch[1]);
+        return jsonResponse({ deleted: true, id: idMatch[1] });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await act(async () => {
+      root.render(<HouseHubPage me={memberMe} house={HOUSE} />);
+    });
+    await flush();
+
+    // Switch to Privacy & Sensors tab
+    const privacyTab = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Privacy & Sensors')
+    );
+    expect(privacyTab).toBeTruthy();
+    await act(async () => {
+      privacyTab!.click();
+    });
+    await flush();
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/power-meters?resident_id=res_bob&include_inactive=true'),
+      expect.objectContaining({ method: 'GET' })
+    );
+    expect(container.textContent).toContain('My Attributed Power-Metered Devices (0)');
+
+    // Enriched Transparency Ledger shows existing household device details
+    expect(container.textContent).toContain('Lounge Aircon');
+    expect(container.textContent).toContain('Alice Admin');
+    expect(container.textContent).toContain('50%');
+    expect(container.textContent).toContain('Energy (kWh/Wh)');
+    expect(container.textContent).toContain('Personal device');
+
+    // Test offline HA discovery warning then manual add
+    const discoverBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Discover HA Power/Energy Sensors')
+    );
+    await act(async () => {
+      discoverBtn!.click();
+    });
+    await flush();
+    expect(container.textContent).toContain('Home Assistant Core API token not configured');
+
+    // Now test online HA discovery -> select -> add
+    haAvailable = true;
+    await act(async () => {
+      discoverBtn!.click();
+    });
+    await flush();
+    expect(container.textContent).toContain('Studio Monitor Power');
+
+    const selectMySensorBtn = container.querySelector(
+      'button[aria-label="Select my sensor sensor.bob_monitor_power"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      selectMySensorBtn.click();
+    });
+
+    const addBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Add Device'
+    );
+    await act(async () => {
+      addBtn!.click();
+    });
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/power-meters'),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          resident_id: 'res_bob',
+          ha_entity_id: 'sensor.bob_monitor_power',
+          device_label: 'Studio Monitor Power',
+          meter_kind: 'power_w',
+          unit_of_measurement: 'W',
+          attribution_pct_bps: 10000,
+        }),
+      })
+    );
+    expect(container.textContent).toContain('My Attributed Power-Metered Devices (1)');
+    expect(container.textContent).toContain('Power (W/kW)');
+
+    // Pause device via PATCH
+    const pauseBtn = container.querySelector(
+      'button[aria-label="Pause my device Studio Monitor Power"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      pauseBtn.click();
+    });
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/power-meters/pm_bob_1'),
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: false }),
+      })
+    );
+    expect(container.textContent).toContain('Paused');
+
+    // Remove device via DELETE
+    const removeBtn = container.querySelector(
+      'button[aria-label="Remove my device Studio Monitor Power"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      removeBtn.click();
+    });
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/power-meters/pm_bob_1'),
+      expect.objectContaining({ method: 'DELETE' })
+    );
+    expect(container.textContent).toContain('My Attributed Power-Metered Devices (0)');
+  });
+
+  it('BillsPage: supports ha_submeter_kwh and hybrid_supply_plus_usage + use_submeter_kwh with submeter_breakdown and guardrail flags', async () => {
+    const elecBill = {
+      id: 'bill_elec',
+      status: 'NEEDS_REVIEW',
+      splittable_principal_cents: 18500,
+      overdue_carryover_cents: 0,
+      extracted: {
+        schema_version: '1.0',
+        vendor_name: 'Red Energy',
+        category: 'electricity',
+        currency: 'AUD',
+        issue_date: '2026-11-01',
+        due_date: '2026-11-20',
+        period_start: '2026-10-01',
+        period_end: '2026-10-31',
+        new_charges_cents: 18500,
+        previous_balance_cents: 0,
+        payments_received_cents: 0,
+        adjustments_credits_cents: 0,
+        tax_cents: 1682,
+        total_amount_due_cents: 18500,
+        meter_read_type: 'actual',
+        payment_method: 'manual',
+        extraction_tier: 'template',
+        confidence_score: 0.98,
+        validation_status: 'PASS',
+        payment_refs: {},
+      },
+      shares: [],
+      comments: [],
+    };
+
+    const previewPayload = {
+      bill_id: 'bill_elec',
+      splittable_principal_cents: 18500,
+      currency: 'AUD',
+      shares: [
+        {
+          id: 'sh_1',
+          target_type: 'RESIDENT',
+          resident_id: 'res_admin',
+          share_cents: 11500,
+          paid_cents: 0,
+          cent_debt_delta_micro_units: 0,
+          status: 'OPEN',
+        },
+        {
+          id: 'sh_2',
+          target_type: 'RESIDENT',
+          resident_id: 'res_bob',
+          share_cents: 7000,
+          paid_cents: 0,
+          cent_debt_delta_micro_units: 0,
+          status: 'OPEN',
+        },
+      ],
+      flags: ['SUBMETER_INCOMPLETE_DATA', 'SUBMETER_EXCEEDS_BILL'],
+      submeter_breakdown: [
+        {
+          entity_id: 'sensor.alice_pc_energy',
+          device_label: 'Gaming PC Energy',
+          resident_id: 'res_admin',
+          resident_name: 'Alice Admin',
+          meter_kind: 'energy_kwh',
+          attribution_pct_bps: 10000,
+          wh: 45500,
+          coverage_pct: 91.2,
+          max_gap_hours: 28,
+          source: 'resident_power_meter',
+        },
+        {
+          entity_id: 'sensor.lounge_heater_power',
+          device_label: 'Lounge Heater Power',
+          resident_id: 'res_bob',
+          resident_name: 'Bob Member',
+          meter_kind: 'power_w',
+          attribution_pct_bps: 5000,
+          wh: 12250,
+          coverage_pct: 100,
+          max_gap_hours: 0,
+          source: 'room_submeter',
+        },
+      ],
+    };
+
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/v1/bills/bill_elec/split-preview')) {
+        return jsonResponse(previewPayload);
+      }
+      if (url.includes('/api/v1/bills/bill_elec/approve')) {
+        return jsonResponse({ ...elecBill, status: 'APPROVED', shares: previewPayload.shares });
+      }
+      if (url.includes('/api/v1/bills/review-queue')) {
+        return jsonResponse({ count: 1, items: [elecBill] });
+      }
+      if (url.includes('/api/v1/bills?')) {
+        return jsonResponse({ total: 1, items: [elecBill] });
+      }
+      if (url.includes('/api/v1/residents')) {
+        return jsonResponse([
+          { id: 'res_admin', display_name: 'Alice Admin', role: 'admin', is_active: true },
+          { id: 'res_bob', display_name: 'Bob Member', role: 'member', is_active: true },
+        ]);
+      }
+      if (url.includes('/api/v1/recurring-schedules')) return jsonResponse([]);
+      if (url.includes('/attachment')) {
+        return new Response('pdf', { status: 200, headers: { 'content-type': 'application/pdf' } });
+      }
+      return jsonResponse({ ok: true, method: init?.method ?? 'GET' });
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await act(async () => {
+      root.render(<BillsPage me={ADMIN_ME} house={HOUSE} />);
+    });
+    await flush();
+
+    // Checkbox hidden when strategy is 'equal'
+    expect(
+      container.querySelector('input[aria-label="Use attributed HA power/energy meters for usage split"]')
+    ).toBeNull();
+
+    // Switch to ha_submeter_kwh and preview
+    const strategySelect = container.querySelector('select[aria-label="Split Strategy"]') as HTMLSelectElement;
+    expect(strategySelect).toBeTruthy();
+    await act(async () => {
+      setSelectValue(strategySelect, 'ha_submeter_kwh');
+    });
+
+    const previewBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Preview Hamilton Split')
+    );
+    await act(async () => {
+      previewBtn!.click();
+    });
+    await flush();
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/bills/bill_elec/split-preview'),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          split_strategy: 'ha_submeter_kwh',
+          vacancy_policy: 'absorb_by_active',
+        }),
+      })
+    );
+
+    // Verify telemetry breakdown table & guardrail warning badges
+    expect(container.textContent).toContain('Attributed Power Meter Telemetry');
+    expect(container.textContent).toContain('SUBMETER_INCOMPLETE_DATA');
+    expect(container.textContent).toContain('SUBMETER_EXCEEDS_BILL');
+    expect(container.textContent).toContain('Gaming PC Energy');
+    expect(container.textContent).toContain('sensor.alice_pc_energy');
+    expect(container.textContent).toContain('45.50 kWh');
+    expect(container.textContent).toContain('Lounge Heater Power');
+    expect(container.textContent).toContain('12.25 kWh');
+    expect(container.textContent).toContain('57.75 kWh');
+    expect(container.textContent).toContain('Personal device');
+    expect(container.textContent).toContain('Room sub-meter');
+
+    // Switch to hybrid_supply_plus_usage -> checkbox appears
+    await act(async () => {
+      setSelectValue(strategySelect, 'hybrid_supply_plus_usage');
+    });
+    const useMetersCheckbox = container.querySelector(
+      'input[aria-label="Use attributed HA power/energy meters for usage split"]'
+    ) as HTMLInputElement;
+    expect(useMetersCheckbox).toBeTruthy();
+    expect(useMetersCheckbox.checked).toBe(false);
+
+    await act(async () => {
+      useMetersCheckbox.click();
+    });
+    expect(useMetersCheckbox.checked).toBe(true);
+
+    // Preview with hybrid + use_submeter_kwh: true
+    await act(async () => {
+      previewBtn!.click();
+    });
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/bills/bill_elec/split-preview'),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          split_strategy: 'hybrid_supply_plus_usage',
+          vacancy_policy: 'absorb_by_active',
+          use_submeter_kwh: true,
+        }),
+      })
+    );
+
+    // Approve with hybrid + use_submeter_kwh: true
+    const approveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Approve & Post Ledger')
+    );
+    await act(async () => {
+      approveBtn!.click();
+    });
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/bills/bill_elec/approve'),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          split_strategy: 'hybrid_supply_plus_usage',
+          vacancy_policy: 'absorb_by_active',
+          use_submeter_kwh: true,
+        }),
+      })
+    );
+  });
 });

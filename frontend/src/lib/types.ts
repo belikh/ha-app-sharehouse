@@ -242,6 +242,60 @@ export interface BillDetail {
   comments?: BillComment[];
 }
 
+export type MeterKind = 'energy_kwh' | 'power_w';
+
+export interface ResidentPowerMeter {
+  id: string;
+  resident_id: string;
+  resident_name: string;
+  ha_entity_id: string;
+  device_label: string;
+  meter_kind: MeterKind;
+  unit_of_measurement: string | null;
+  attribution_pct_bps: number;
+  is_active: boolean;
+  created_by_resident_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HaPowerMeterAttribution {
+  meter_id: string;
+  resident_id: string;
+  resident_name: string;
+  attribution_pct_bps: number;
+}
+
+export interface HaPowerMeterCandidate {
+  entity_id: string;
+  friendly_name: string;
+  device_class: string | null;
+  state_class: string | null;
+  unit_of_measurement: string | null;
+  current_state: string | null;
+  suggested_meter_kind: MeterKind;
+  already_attributed_to: HaPowerMeterAttribution[];
+}
+
+export interface HaPowerMetersDiscoveryResponse {
+  available: boolean;
+  reason: string | null;
+  entities: HaPowerMeterCandidate[];
+}
+
+export interface SubmeterDeviceBreakdown {
+  entity_id: string;
+  device_label: string;
+  resident_id: string;
+  resident_name: string;
+  meter_kind: MeterKind;
+  attribution_pct_bps: number;
+  wh: number;
+  coverage_pct: number | null;
+  max_gap_hours: number | null;
+  source: string;
+}
+
 export interface SplitPreviewResponse {
   bill_id: string;
   splittable_principal_cents: number;
@@ -249,6 +303,8 @@ export interface SplitPreviewResponse {
   currency: string;
   vacancy_absorbed_cents?: number;
   shares: BillShare[];
+  flags?: string[];
+  submeter_breakdown?: SubmeterDeviceBreakdown[];
 }
 
 export interface RecurringSchedule {
@@ -765,14 +821,21 @@ export interface VendorProfile {
   template_id?: string | null;
 }
 
+export interface SensorBinding {
+  entity_id: string;
+  domain: string;
+  purpose: string;
+  retention_policy: string;
+  opt_in_owner_resident_id: string | null;
+  device_label?: string | null;
+  resident_name?: string | null;
+  meter_kind?: MeterKind | null;
+  attribution_pct_bps?: number | null;
+  source?: string | null;
+}
+
 export interface SensorTransparencyResponse {
-  bindings: Array<{
-    entity_id: string;
-    domain: string;
-    purpose: string;
-    retention_policy: string;
-    opt_in_owner_resident_id: string | null;
-  }>;
+  bindings: SensorBinding[];
 }
 
 export interface ResidentPrivacySettings {

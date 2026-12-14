@@ -8,6 +8,7 @@ import {
   Split,
   Upload,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { apiFetch } from '../lib/ingress';
 import { formatMinorUnits, formatShortDate, parseMajorToMinorCents } from '../lib/format';
@@ -16,6 +17,7 @@ import type {
   BillCategory,
   BillDetail,
   HouseSettings,
+  MeterKind,
   RecurringSchedule,
   Resident,
   SplitPreviewResponse,
@@ -25,6 +27,65 @@ import type {
 import { BillPreviewer } from '../components/BillPreviewer';
 import { ValidationBadge } from '../components/TrustBadge';
 import { ErrorBanner } from '../components/ErrorBanner';
+
+const METER_KIND_SHORT: Record<MeterKind, string> = {
+  energy_kwh: 'Energy',
+  power_w: 'Power',
+};
+
+const TELEMETRY_SOURCE_LABELS: Record<string, string> = {
+  resident_power_meter: 'Personal device',
+  room_submeter: 'Room sub-meter',
+  privacy_opt_in: 'Opt-in sensor',
+};
+
+function formatBpsPercent(bps: number): string {
+  const whole = Math.floor(bps / 100);
+  const rem = bps % 100;
+  if (rem === 0) return `${whole}%`;
+  return `${whole}.${String(rem).padStart(2, '0').replace(/0+$/, '')}%`;
+}
+
+function formatWhAsKwh(wh: number): string {
+  const intWh = Math.trunc(wh);
+  const sign = intWh < 0 ? '-' : '';
+  const abs = Math.abs(intWh);
+  if (abs > 0 && abs < 10) {
+    return `${sign}0.${String(abs).padStart(3, '0')} kWh`;
+  }
+  const roundedHundredths = Math.round(abs / 10);
+  const whole = Math.floor(roundedHundredths / 100);
+  const frac = String(roundedHundredths % 100).padStart(2, '0');
+  return `${sign}${whole}.${frac} kWh`;
+}
+
+function splitFlagPresentation(flag: string): {
+  bg: string;
+  fg: string;
+  description: string;
+} {
+  if (flag === 'SUBMETER_EXCEEDS_BILL') {
+    return {
+      bg: 'var(--sh-danger-soft)',
+      fg: 'var(--sh-danger)',
+      description:
+        'Measured device telemetry exceeds total bill usage; check shared percentages or overlapping circuits.',
+    };
+  }
+  if (flag === 'SUBMETER_INCOMPLETE_DATA') {
+    return {
+      bg: 'var(--sh-warn-soft)',
+      fg: 'var(--sh-warn)',
+      description:
+        'Recorder telemetry coverage is below 95% or has a gap longer than 24 hours; verify readings before approving.',
+    };
+  }
+  return {
+    bg: 'var(--sh-warn-soft)',
+    fg: 'var(--sh-warn)',
+    description: 'Review guardrail notice before approving this split.',
+  };
+}
 
 interface BillsPageProps {
   me: AuthMeResponse;
@@ -45,6 +106,7 @@ export function BillsPage({ me, house }: BillsPageProps) {
   const [vacancyPolicy, setVacancyPolicy] = useState<VacancyPolicy>(
     house?.vacancy_policy ?? 'absorb_by_active'
   );
+  const [useSubmeterKwh, setUseSubmeterKwh] = useState(false);
   const [commentBody, setCommentBody] = useState('');
   const [disputeReason, setDisputeReason] = useState('');
   const [disputeResolution, setDisputeResolution] = useState<'dismiss' | 'amend_and_repost'>('dismiss');
@@ -155,6 +217,17 @@ export function BillsPage({ me, house }: BillsPageProps) {
     }
   };
 
+  const buildSplitRequestBody = () => {
+    const body: Record<string, unknown> = {
+      split_strategy: splitStrategy,
+      vacancy_policy: vacancyPolicy,
+    };
+    if (splitStrategy === 'hybrid_supply_plus_usage') {
+      body.use_submeter_kwh = useSubmeterKwh;
+    }
+    return body;
+  };
+
   const runSplitPreview = async (billId: string) => {
     setBusy(true);
     setError(null);
@@ -163,7 +236,7 @@ export function BillsPage({ me, house }: BillsPageProps) {
         `/api/v1/bills/${encodeURIComponent(billId)}/split-preview`,
         {
           method: 'POST',
-          body: { split_strategy: splitStrategy, vacancy_policy: vacancyPolicy },
+          body: buildSplitRequestBody(),
         }
       );
       setSplitPreview(preview);
@@ -182,7 +255,7 @@ export function BillsPage({ me, house }: BillsPageProps) {
         `/api/v1/bills/${encodeURIComponent(billId)}/approve`,
         {
           method: 'POST',
-          body: { split_strategy: splitStrategy, vacancy_policy: vacancyPolicy },
+          body: buildSplitRequestBody(),
         }
       );
       setSelectedBill(updated);
@@ -573,9 +646,10 @@ export function BillsPage({ me, house }: BillsPageProps) {
                       <div className="space-y-2 border-t pt-3" style={{ borderColor: 'var(--sh-border)' }}>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <div>
-                            <label className="text-[11px] font-medium block mb-1">Split Strategy</label>
+                            <label className="text-xs font-medium block mb-1">Split Strategy</label>
                             <select
                               className="sh-input text-xs"
+                              aria-label="Split Strategy"
                               value={splitStrategy}
                               onChange={(e) => setSplitStrategy(e.target.value as SplitStrategy)}
                             >
@@ -585,13 +659,14 @@ export function BillsPage({ me, house }: BillsPageProps) {
                               <option value="percentage_bps">Percentage (bps)</option>
                               <option value="hybrid_supply_plus_usage">Hybrid Supply + Usage</option>
                               <option value="ha_submeter_kwh">HA Sub-meter kWh</option>
-                              <option value="itemized_lines">Itemized Lines</option>
+                              <option value="itemized_lines">Itemised Lines</option>
                             </select>
                           </div>
                           <div>
-                            <label className="text-[11px] font-medium block mb-1">Vacancy Policy</label>
+                            <label className="text-xs font-medium block mb-1">Vacancy Policy</label>
                             <select
                               className="sh-input text-xs"
+                              aria-label="Vacancy Policy"
                               value={vacancyPolicy}
                               onChange={(e) => setVacancyPolicy(e.target.value as VacancyPolicy)}
                             >
@@ -601,6 +676,28 @@ export function BillsPage({ me, house }: BillsPageProps) {
                             </select>
                           </div>
                         </div>
+                        {splitStrategy === 'hybrid_supply_plus_usage' && (
+                          <label
+                            className="flex items-center gap-2 text-xs p-2 rounded border cursor-pointer"
+                            style={{
+                              borderColor: 'var(--sh-border)',
+                              backgroundColor: 'var(--sh-surface-muted)',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={useSubmeterKwh}
+                              onChange={(e) => setUseSubmeterKwh(e.target.checked)}
+                              aria-label="Use attributed HA power/energy meters for usage split"
+                            />
+                            <span>Use attributed HA power/energy meters for usage split</span>
+                          </label>
+                        )}
+                        {splitStrategy === 'ha_submeter_kwh' && (
+                          <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+                            Uses active resident power meters, opted-in sensors, and room sub-meter fallbacks from Home Assistant Recorder.
+                          </p>
+                        )}
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
@@ -662,7 +759,7 @@ export function BillsPage({ me, house }: BillsPageProps) {
                                 {s.target_type === 'RESIDENT' ? residentName(s.resident_id) : s.target_type}
                               </span>
                               {s.occupied_days !== undefined && s.total_period_days ? (
-                                <span className="ml-2 text-[11px]" style={{ color: 'var(--sh-text-muted)' }}>
+                                <span className="ml-2 text-xs" style={{ color: 'var(--sh-text-muted)' }}>
                                   ({s.occupied_days}/{s.total_period_days}d)
                                 </span>
                               ) : null}
@@ -674,6 +771,137 @@ export function BillsPage({ me, house }: BillsPageProps) {
                         ))}
                       </div>
                     </div>
+
+                    {/* Attributed Power Meter Telemetry & Guardrail Flags */}
+                    {splitPreview &&
+                      ((splitPreview.flags && splitPreview.flags.length > 0) ||
+                        (splitPreview.submeter_breakdown &&
+                          splitPreview.submeter_breakdown.length > 0)) && (
+                        <div
+                          className="space-y-2 border-t pt-3"
+                          style={{ borderColor: 'var(--sh-border)' }}
+                        >
+                          <div className="text-xs font-semibold flex items-center gap-1.5">
+                            <Zap className="h-3.5 w-3.5" style={{ color: 'var(--sh-accent)' }} />
+                            Attributed Power Meter Telemetry
+                          </div>
+
+                          {splitPreview.flags && splitPreview.flags.length > 0 && (
+                            <div className="space-y-1.5">
+                              {splitPreview.flags.map((flag) => {
+                                const info = splitFlagPresentation(flag);
+                                return (
+                                  <div
+                                    key={flag}
+                                    className="rounded p-2 text-xs flex items-start gap-2"
+                                    style={{ backgroundColor: info.bg, color: info.fg }}
+                                  >
+                                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                                    <div>
+                                      <span className="font-mono font-semibold">{flag}</span>
+                                      <span className="ml-1.5">{info.description}</span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {splitPreview.submeter_breakdown &&
+                            splitPreview.submeter_breakdown.length > 0 && (
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-xs border-collapse">
+                                  <thead>
+                                    <tr
+                                      className="border-b text-left"
+                                      style={{
+                                        borderColor: 'var(--sh-border)',
+                                        color: 'var(--sh-text-muted)',
+                                      }}
+                                    >
+                                      <th className="py-1.5 pr-2 font-medium">Device</th>
+                                      <th className="py-1.5 px-2 font-medium">Resident</th>
+                                      <th className="py-1.5 px-2 font-medium text-right">Share</th>
+                                      <th className="py-1.5 px-2 font-medium text-right">
+                                        Measured kWh
+                                      </th>
+                                      <th className="py-1.5 pl-2 font-medium">Source</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {splitPreview.submeter_breakdown.map((row, idx) => (
+                                      <tr
+                                        key={`${row.entity_id}-${row.resident_id}-${idx}`}
+                                        className="border-b"
+                                        style={{ borderColor: 'var(--sh-border)' }}
+                                      >
+                                        <td className="py-1.5 pr-2 align-top">
+                                          <div className="font-medium">{row.device_label}</div>
+                                          <div
+                                            className="font-mono"
+                                            style={{ color: 'var(--sh-text-muted)' }}
+                                          >
+                                            {row.entity_id} · {METER_KIND_SHORT[row.meter_kind]}
+                                          </div>
+                                        </td>
+                                        <td className="py-1.5 px-2 align-top">
+                                          {row.resident_name}
+                                        </td>
+                                        <td className="py-1.5 px-2 align-top font-mono text-right">
+                                          {formatBpsPercent(row.attribution_pct_bps)}
+                                        </td>
+                                        <td className="py-1.5 px-2 align-top font-mono text-right font-semibold">
+                                          {formatWhAsKwh(row.wh)}
+                                        </td>
+                                        <td className="py-1.5 pl-2 align-top">
+                                          <div>
+                                            {TELEMETRY_SOURCE_LABELS[row.source] ?? row.source}
+                                          </div>
+                                          {(row.coverage_pct !== null ||
+                                            (row.max_gap_hours !== null &&
+                                              row.max_gap_hours > 0)) && (
+                                            <div
+                                              className="font-mono"
+                                              style={{ color: 'var(--sh-text-muted)' }}
+                                            >
+                                              {row.coverage_pct !== null
+                                                ? `${Math.round(row.coverage_pct)}% cov`
+                                                : ''}
+                                              {row.coverage_pct !== null &&
+                                              row.max_gap_hours !== null &&
+                                              row.max_gap_hours > 0
+                                                ? ' · '
+                                                : ''}
+                                              {row.max_gap_hours !== null && row.max_gap_hours > 0
+                                                ? `gap ${row.max_gap_hours}h`
+                                                : ''}
+                                            </div>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                  <tfoot>
+                                    <tr className="font-semibold">
+                                      <td colSpan={3} className="pt-1.5 pr-2 text-right">
+                                        Total measured
+                                      </td>
+                                      <td className="pt-1.5 px-2 font-mono text-right">
+                                        {formatWhAsKwh(
+                                          splitPreview.submeter_breakdown.reduce(
+                                            (sum, row) => sum + row.wh,
+                                            0
+                                          )
+                                        )}
+                                      </td>
+                                      <td />
+                                    </tr>
+                                  </tfoot>
+                                </table>
+                              </div>
+                            )}
+                        </div>
+                      )}
                   </div>
                 </div>
 
