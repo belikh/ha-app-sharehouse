@@ -1,0 +1,96 @@
+# ShareHouse — Standalone Docker Compose Profile (Sprint 14)
+#
+# Runs ShareHouse cleanly without Home Assistant OS or Supervisor.
+# Listener B (:8098 External Portal) is enabled by default and Listener A
+# (:8099 HA Ingress) is skipped. Place :8098 behind a TLS reverse proxy
+# (such as Caddy, Traefik, Nginx, or Cloudflare Tunnel) before exposing it
+# beyond localhost.
+#
+# Quick start:
+#   1. cp .env.standalone.example .env
+#   2. Customise non-secret runtime options in .env (do not commit .env).
+#   3. docker compose -f docker-compose.standalone.yml up -d
+#
+# Storage note:
+#   Named volumes below are mounted at /data, /share, and /config. If you swap
+#   them for host bind mounts, ensure the host directories are owned by UID/GID
+#   1000:1000 (the non-root `sharehouse` user inside the image).
+
+services:
+  sharehouse:
+    image: ghcr.io/belikh/sharehouse:latest
+    # Uncomment to build locally from this repository instead of pulling GHCR:
+    # build:
+    #   context: .
+    #   dockerfile: sharehouse/Dockerfile
+    container_name: sharehouse
+    restart: unless-stopped
+
+    # Non-root execution matching the `sharehouse` user (UID/GID 1000) in
+    # sharehouse/Dockerfile, bypassing S6-Overlay and HA Supervisor completely.
+    user: "1000:1000"
+    entrypoint: ["/opt/venv/bin/python", "-m", "sharehouse.main"]
+
+    # Principle of least privilege (matches the 8/8 HA App security posture).
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    # Constrained memory ceiling validated for HA Green / Raspberry Pi 4 hosts.
+    mem_limit: 512m
+    memswap_limit: 512m
+
+    # Graceful shutdown window so SQLite PRAGMA wal_checkpoint(TRUNCATE) finishes
+    # cleanly before cold backup archiving.
+    stop_grace_period: 30s
+
+    # Ephemeral RAM scratch for OCR and PDF rendering to minimise flash/eMMC wear.
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+
+    # Bind localhost by default; put behind a TLS reverse proxy for remote access.
+    ports:
+      - "${SHAREHOUSE_BIND_ADDRESS:-127.0.0.1}:${SHAREHOUSE_PORT:-8098}:8098"
+
+    volumes:
+      # Primary SQLite ledger, AES-256-GCM vault, master key, attachments, and backups
+      - sharehouse_data:/data
+      # Bank statement watch folder (/share/sharehouse/bank_imports/)
+      - sharehouse_share:/share
+      # Optional custom YAML vendor templates (/config/vendor_templates/)
+      - sharehouse_config:/config
+
+    environment:
+      STANDALONE_MODE: "true"
+      OMP_THREAD_LIMIT: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      SHAREHOUSE_LOG_LEVEL: "${SHAREHOUSE_LOG_LEVEL:-info}"
+      SHAREHOUSE_DEFAULT_CURRENCY: "${SHAREHOUSE_DEFAULT_CURRENCY:-AUD}"
+      SHAREHOUSE_TIMEZONE: "${SHAREHOUSE_TIMEZONE:-Australia/Brisbane}"
+      SHAREHOUSE_EXTERNAL_PORTAL_ENABLED: "${SHAREHOUSE_EXTERNAL_PORTAL_ENABLED:-true}"
+      SHAREHOUSE_MQTT_DISCOVERY_ENABLED: "${SHAREHOUSE_MQTT_DISCOVERY_ENABLED:-false}"
+      SHAREHOUSE_MAX_UPLOAD_MB: "${SHAREHOUSE_MAX_UPLOAD_MB:-25}"
+      SHAREHOUSE_OCR_ENGINE: "${SHAREHOUSE_OCR_ENGINE:-tesseract}"
+      SHAREHOUSE_OCR_MAX_DPI: "${SHAREHOUSE_OCR_MAX_DPI:-300}"
+      SHAREHOUSE_RAW_ARTIFACT_RETENTION: "${SHAREHOUSE_RAW_ARTIFACT_RETENTION:-90d}"
+      SHAREHOUSE_BANK_IMPORT_WATCH_ENABLED: "${SHAREHOUSE_BANK_IMPORT_WATCH_ENABLED:-true}"
+      # Optional Home Assistant Container bridge (leave blank to run without HA)
+      HA_URL: "${HA_URL:-}"
+      HA_LONG_LIVED_TOKEN: "${HA_LONG_LIVED_TOKEN:-}"
+
+    healthcheck:
+      test:
+        - CMD
+        - /opt/venv/bin/python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8098/api/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  sharehouse_data:
+  sharehouse_share:
+  sharehouse_config:

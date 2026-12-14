@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 LogLevelType = Literal["trace", "debug", "info", "notice", "warning", "error", "fatal"]
 OcrEngineType = Literal["disabled", "tesseract", "rapidocr"]
@@ -82,6 +82,11 @@ class RuntimeOptions(BaseModel):
     core_integration_enabled: bool = False
     backup_mode: Literal["cold", "hot"] = "cold"
 
+    # Standalone Docker Compose mode (Sprint 14 — zero Supervisor dependency)
+    standalone_mode: bool = False
+    ha_url: str | None = None
+    ha_long_lived_token: str | None = None
+
     @field_validator("timezone")
     @classmethod
     def _validate_timezone(cls, value: str) -> str:
@@ -90,6 +95,31 @@ class RuntimeOptions(BaseModel):
         except ZoneInfoNotFoundError as exc:
             raise ValueError(f"Unknown IANA timezone: {value!r}") from exc
         return value
+
+    @field_validator("ha_url", mode="before")
+    @classmethod
+    def _normalise_ha_url(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip().rstrip("/")
+        return cleaned or None
+
+    @field_validator("ha_long_lived_token", mode="before")
+    @classmethod
+    def _normalise_ha_long_lived_token(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def _apply_standalone_defaults(self) -> RuntimeOptions:
+        if self.standalone_mode:
+            if "external_portal_enabled" not in self.model_fields_set:
+                self.external_portal_enabled = True
+            if "ha_auth_api_enabled" not in self.model_fields_set and not self.supervisor_token:
+                self.ha_auth_api_enabled = False
+        return self
 
     @property
     def resolved_database_url(self) -> str:
@@ -205,20 +235,54 @@ def load_runtime_options(
         env_map["master_key_path"] = Path(os.environ["SHAREHOUSE_MASTER_KEY_PATH"])
     if "SHAREHOUSE_ATTACHMENTS_DIR" in os.environ:
         env_map["attachments_dir"] = Path(os.environ["SHAREHOUSE_ATTACHMENTS_DIR"])
+    if "SHAREHOUSE_BACKUP_DIR" in os.environ:
+        env_map["backup_dir"] = Path(os.environ["SHAREHOUSE_BACKUP_DIR"])
     if "SHAREHOUSE_BANK_IMPORTS_DIR" in os.environ:
         env_map["bank_imports_dir"] = Path(os.environ["SHAREHOUSE_BANK_IMPORTS_DIR"])
     if "SHAREHOUSE_VENDOR_TEMPLATES_DIR" in os.environ:
         env_map["vendor_templates_dir"] = Path(os.environ["SHAREHOUSE_VENDOR_TEMPLATES_DIR"])
     if "SHAREHOUSE_STATIC_DIR" in os.environ:
         env_map["static_dir"] = Path(os.environ["SHAREHOUSE_STATIC_DIR"])
+    if "SHAREHOUSE_INGRESS_PORT" in os.environ:
+        env_map["ingress_port"] = int(os.environ["SHAREHOUSE_INGRESS_PORT"])
+    if "SHAREHOUSE_PORTAL_PORT" in os.environ:
+        env_map["portal_port"] = int(os.environ["SHAREHOUSE_PORTAL_PORT"])
     if "SUPERVISOR_TOKEN" in os.environ:
-        env_map["supervisor_token"] = os.environ["SUPERVISOR_TOKEN"]
+        env_map["supervisor_token"] = os.environ["SUPERVISOR_TOKEN"].strip() or None
     if "SHAREHOUSE_SUPERVISOR_URL" in os.environ:
         env_map["supervisor_url"] = os.environ["SHAREHOUSE_SUPERVISOR_URL"]
     if (b := _parse_bool_env(os.environ.get("SHAREHOUSE_CORE_INTEGRATION_ENABLED"))) is not None:
         env_map["core_integration_enabled"] = b
 
+    raw_standalone = (
+        os.environ.get("STANDALONE_MODE")
+        if "STANDALONE_MODE" in os.environ
+        else os.environ.get("SHAREHOUSE_STANDALONE_MODE")
+    )
+    if (b := _parse_bool_env(raw_standalone)) is not None:
+        env_map["standalone_mode"] = b
+
+    raw_ha_url = (
+        os.environ.get("HA_URL") if "HA_URL" in os.environ else os.environ.get("SHAREHOUSE_HA_URL")
+    )
+    if raw_ha_url is not None:
+        env_map["ha_url"] = raw_ha_url.strip().rstrip("/") or None
+
+    raw_ha_llat = (
+        os.environ.get("HA_LONG_LIVED_TOKEN")
+        if "HA_LONG_LIVED_TOKEN" in os.environ
+        else os.environ.get("SHAREHOUSE_HA_LONG_LIVED_TOKEN")
+    )
+    if raw_ha_llat is not None:
+        env_map["ha_long_lived_token"] = raw_ha_llat.strip() or None
+
+    explicit_portal_setting = "external_portal_enabled" in env_map or (
+        overrides is not None and "external_portal_enabled" in overrides
+    )
+
     payload.update(env_map)
     if overrides:
         payload.update(overrides)
+    if payload.get("standalone_mode") is True and not explicit_portal_setting:
+        payload.pop("external_portal_enabled", None)
     return RuntimeOptions.model_validate(payload)

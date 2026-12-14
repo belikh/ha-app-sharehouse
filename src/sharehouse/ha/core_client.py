@@ -32,7 +32,11 @@ def _utc_now_iso() -> str:
 
 
 class HaCoreClient:
-    """Async Home Assistant Core & Supervisor REST/WS client using Bearer SUPERVISOR_TOKEN."""
+    """Async Home Assistant Core & Supervisor REST/WS client.
+
+    Uses Bearer SUPERVISOR_TOKEN via Supervisor proxy when present, and falls back to
+    optional direct HA Core access via HA_URL + HA_LONG_LIVED_TOKEN in standalone mode.
+    """
 
     def __init__(
         self,
@@ -55,18 +59,60 @@ class HaCoreClient:
         return self.options.supervisor_token
 
     @property
+    def ha_url(self) -> str | None:
+        return self.options.ha_url.rstrip("/") if self.options.ha_url else None
+
+    @property
+    def ha_long_lived_token(self) -> str | None:
+        return self.options.ha_long_lived_token
+
+    @property
+    def uses_llat_fallback(self) -> bool:
+        """True when SUPERVISOR_TOKEN is absent and HA_URL + HA_LONG_LIVED_TOKEN are set."""
+        return not self.supervisor_token and bool(self.ha_url and self.ha_long_lived_token)
+
+    @property
+    def base_url(self) -> str:
+        if self.uses_llat_fallback and self.ha_url is not None:
+            return self.ha_url
+        return self.supervisor_url
+
+    @property
+    def auth_token(self) -> str | None:
+        if self.supervisor_token:
+            return self.supervisor_token
+        if self.uses_llat_fallback:
+            return self.ha_long_lived_token
+        return None
+
+    @property
     def ws_url(self) -> str:
-        base = self.supervisor_url
+        base = self.base_url
+        suffix = "/api/websocket" if self.uses_llat_fallback else "/core/websocket"
         if base.startswith("https://"):
-            return "wss://" + base.removeprefix("https://") + "/core/websocket"
+            return "wss://" + base.removeprefix("https://") + suffix
         if base.startswith("http://"):
-            return "ws://" + base.removeprefix("http://") + "/core/websocket"
-        return f"ws://{base}/core/websocket"
+            return "ws://" + base.removeprefix("http://") + suffix
+        return f"ws://{base}{suffix}"
 
     def _auth_headers(self) -> dict[str, str]:
-        if not self.supervisor_token:
+        token = self.auth_token
+        if not token:
             return {}
-        return {"Authorization": f"Bearer {self.supervisor_token}"}
+        return {"Authorization": f"Bearer {token}"}
+
+    def _resolve_rest_path(self, path: str) -> str | None:
+        normalised = path.lstrip("/")
+        if not self.uses_llat_fallback:
+            return normalised
+        if normalised.startswith("core/api/"):
+            return "api/" + normalised.removeprefix("core/api/")
+        if normalised == "core/api":
+            return "api"
+        if normalised.startswith("api/") or normalised == "api":
+            return normalised
+        # Supervisor-only endpoints (/services/*, /discovery) are absent on standalone HA Core
+        return None
 
     def _assert_not_states_write(self, method: str, path: str) -> None:
         normalized = path.lstrip("/")
@@ -86,13 +132,26 @@ class HaCoreClient:
         params: dict[str, str] | None = None,
         timeout: float = 10.0,
     ) -> Any:
-        """Execute an HTTP request against Supervisor / HA Core REST API."""
+        """Execute an HTTP request against Supervisor or direct HA Core REST API."""
         self._assert_not_states_write(method, path)
-        if not self.supervisor_token:
-            logger.debug("Skipping HA REST %s %s (no SUPERVISOR_TOKEN configured)", method, path)
+        if not self.auth_token:
+            logger.debug(
+                "Skipping HA REST %s %s (no SUPERVISOR_TOKEN or HA_URL + HA_LONG_LIVED_TOKEN configured)",
+                method,
+                path,
+            )
             return None
 
-        url = f"{self.supervisor_url}/{path.lstrip('/')}"
+        resolved_path = self._resolve_rest_path(path)
+        if resolved_path is None:
+            logger.debug(
+                "Skipping Supervisor-only HA REST %s %s in standalone LLAT mode",
+                method,
+                path,
+            )
+            return None
+
+        url = f"{self.base_url}/{resolved_path}"
         headers = self._auth_headers()
 
         if self._http_client is not None:
@@ -126,12 +185,15 @@ class HaCoreClient:
         """Execute a single HA Core WebSocket command and return the response envelope."""
         if self._ws_requester is not None:
             return await self._ws_requester(payload)
-        if not self.supervisor_token:
-            raise RuntimeError("SUPERVISOR_TOKEN is required for HA Core WebSocket calls")
+        token = self.auth_token
+        if not token:
+            raise RuntimeError(
+                "SUPERVISOR_TOKEN or HA_URL + HA_LONG_LIVED_TOKEN is required for HA Core WebSocket calls"
+            )
 
         async with websockets.connect(self.ws_url, open_timeout=5, close_timeout=2) as ws:
             _hello = json.loads(await ws.recv())
-            await ws.send(json.dumps({"type": "auth", "access_token": self.supervisor_token}))
+            await ws.send(json.dumps({"type": "auth", "access_token": token}))
             auth_resp = json.loads(await ws.recv())
             if auth_resp.get("type") != "auth_ok":
                 raise RuntimeError(f"HA Core WS auth failed: {auth_resp.get('type')}")
