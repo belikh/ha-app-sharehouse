@@ -1,0 +1,99 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Connect to ShareHouse",
+        "description": "Enter the container hostname, Core Integration port (default 8097), and vaulted Bearer token for your ShareHouse app.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "token": "Bearer token"
+        },
+        "data_description": {
+          "host": "Internal Home Assistant Supervisor hostname (for example d49a5b82-sharehouse).",
+          "port": "Container-internal Core Integration API port (default 8097).",
+          "token": "Vault-issued Core Integration Bearer token (never an Ingress user header)."
+        }
+      },
+      "hassio_confirm": {
+        "title": "Discovered ShareHouse App",
+        "description": "Do you want to set up the discovered {addon} app at {host}:{port}? Home Assistant will connect over the internal Core Integration listener using Bearer token authorisation."
+      },
+      "reauth_confirm": {
+        "title": "Reauthorise ShareHouse",
+        "description": "The ShareHouse Core Integration Bearer token for {host}:{port} was rejected or rotated. Enter the current token to restore synchronisation.",
+        "data": {
+          "token": "Bearer token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to the ShareHouse Core Integration listener. Confirm the app is running and listening on port 8097.",
+      "invalid_auth": "Invalid Bearer token or unauthorised Core Integration caller.",
+      "vault_locked": "The ShareHouse secret vault is currently locked. Unlock it in the ShareHouse Ingress UI and try again.",
+      "invalid_response": "The endpoint did not return a valid ShareHouse bootstrap response.",
+      "unknown": "An unexpected error occurred whilst connecting to ShareHouse."
+    },
+    "abort": {
+      "already_configured": "This ShareHouse instance is already configured.",
+      "missing_token": "Supervisor discovery payload did not include a Core Integration Bearer token.",
+      "reauth_successful": "ShareHouse authorisation was updated successfully."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "total_unpaid_bills": {
+        "name": "Total Unpaid Bills"
+      },
+      "bills_awaiting_review": {
+        "name": "Bills Awaiting Review"
+      },
+      "virtual_house_pool": {
+        "name": "Virtual House Pool"
+      },
+      "house_kitty": {
+        "name": "House Kitty"
+      },
+      "active_residents": {
+        "name": "Active Residents"
+      },
+      "next_bill_due": {
+        "name": "Next Bill Due"
+      },
+      "resident_net_balance": {
+        "name": "Net Balance"
+      }
+    },
+    "calendar": {
+      "house_calendar": {
+        "name": "House Calendar"
+      }
+    },
+    "todo": {
+      "supplies": {
+        "name": "Supplies"
+      }
+    }
+  },
+  "services": {
+    "import_energy_backfill": {
+      "name": "Import Energy Backfill",
+      "description": "Fetch approved electricity, gas, and water billing intervals from ShareHouse and import historical consumption and cost statistics into the Home Assistant recorder.",
+      "fields": {
+        "since_date": {
+          "name": "Since date",
+          "description": "Only import utility bills whose billing period ends on or after this ISO date (YYYY-MM-DD)."
+        },
+        "category": {
+          "name": "Utility category",
+          "description": "Optional utility category filter (electricity, gas, or water)."
+        },
+        "entry_id": {
+          "name": "Config entry ID",
+          "description": "Optional ShareHouse config entry ID when more than one household is configured."
+        }
+      }
+    }
+  }
+}

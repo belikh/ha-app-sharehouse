@@ -1,0 +1,38 @@
+import_energy_backfill:
+  name: Import Energy Backfill
+  description: >-
+    Fetch approved electricity, gas, and water utility billing intervals from the
+    ShareHouse :8097 Core Integration API and backdate historical consumption and
+    cost statistics into the Home Assistant Energy Dashboard recorder.
+  fields:
+    since_date:
+      name: Since date
+      description: >-
+        Only import bills whose billing period ends on or after this ISO date
+        (YYYY-MM-DD).
+      required: false
+      example: "2026-01-01"
+      selector:
+        date:
+    category:
+      name: Utility category
+      description: Optional utility category filter.
+      required: false
+      example: electricity
+      selector:
+        select:
+          options:
+            - label: Electricity
+              value: electricity
+            - label: Gas
+              value: gas
+            - label: Water
+              value: water
+    entry_id:
+      name: Config entry ID
+      description: >-
+        Optional ShareHouse config entry ID when more than one household is
+        configured.
+      required: false
+      selector:
+        text:
