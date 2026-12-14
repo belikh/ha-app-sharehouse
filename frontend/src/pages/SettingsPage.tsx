@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Building2,
   Download,
   KeyRound,
   Lock,
   Mail,
   Palette,
+  Pencil,
   Plus,
   RefreshCw,
   Trash2,
@@ -12,18 +14,37 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { apiFetch, apiFetchBlob } from '../lib/ingress';
+import { formatMinorUnits, formatMinorUnitsForInput, parseMajorToMinorCents } from '../lib/format';
 import { useTheme, type ShareHouseTheme } from '../lib/theme';
 import type {
   AuthMeResponse,
+  BillCategory,
   EmailAccount,
   HouseSettings,
+  PaymentMethod,
   Resident,
+  Room,
   SystemInfoResponse,
   VaultSecretMetadata,
   VendorProfile,
 } from '../lib/types';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { GmailOAuthConnectPanel } from '../components/GmailOAuthConnectPanel';
+
+const BILL_CATEGORIES: BillCategory[] = [
+  'electricity',
+  'gas',
+  'water',
+  'internet',
+  'rent',
+  'council_rates',
+  'insurance',
+  'streaming',
+  'consumables',
+  'other',
+];
+
+const PAYMENT_METHODS: PaymentMethod[] = ['manual', 'autopay', 'direct_debit', 'payto'];
 
 interface SettingsPageProps {
   me: AuthMeResponse;
@@ -33,14 +54,33 @@ interface SettingsPageProps {
 
 export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
   const { theme, setTheme } = useTheme();
+  const defaultCurrency = house?.default_currency ?? 'AUD';
   const [sysInfo, setSysInfo] = useState<SystemInfoResponse | null>(null);
   const [vaultSecrets, setVaultSecrets] = useState<VaultSecretMetadata[]>([]);
   const [emailAccounts, setEmailAccounts] = useState<EmailAccount[]>([]);
+  const [rooms, setRooms] = useState<Room[]>([]);
   const [vendors, setVendors] = useState<VendorProfile[]>([]);
   const [residents, setResidents] = useState<Resident[]>([]);
   const [houseName, setHouseName] = useState(house?.house_name ?? '');
   const [payidVal, setPayidVal] = useState(house?.house_payid_value ?? '');
   const [retention, setRetention] = useState(house?.raw_artifact_retention ?? '90d');
+
+  // Room inline edit state
+  const [editingRoomId, setEditingRoomId] = useState<string | null>(null);
+  const [editRoomName, setEditRoomName] = useState('');
+  const [editRoomWeight, setEditRoomWeight] = useState('1000');
+  const [editRoomBaseRent, setEditRoomBaseRent] = useState('');
+  const [editRoomSubmeter, setEditRoomSubmeter] = useState('');
+  const [editRoomActive, setEditRoomActive] = useState(true);
+
+  // Vendor inline edit state
+  const [editingVendorId, setEditingVendorId] = useState<string | null>(null);
+  const [editVendorName, setEditVendorName] = useState('');
+  const [editVendorCategory, setEditVendorCategory] = useState<BillCategory>('electricity');
+  const [editVendorPaymentMethod, setEditVendorPaymentMethod] = useState<PaymentMethod>('manual');
+  const [editVendorBpay, setEditVendorBpay] = useState('');
+  const [editVendorThreshold, setEditVendorThreshold] = useState('0.95');
+  const [editVendorAutoApprove, setEditVendorAutoApprove] = useState(false);
 
   useEffect(() => {
     if (!house) return;
@@ -76,23 +116,26 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
   const loadSettings = useCallback(async () => {
     setError(null);
     try {
-      const [infoRes, resList, emailRes, vendRes] = await Promise.all([
+      const [infoRes, resList, emailRes, vendRes, roomRes] = await Promise.all([
         apiFetch<SystemInfoResponse>('/api/v1/system/info'),
         apiFetch<Resident[]>('/api/v1/residents'),
         apiFetch<EmailAccount[]>('/api/v1/email/accounts'),
         apiFetch<VendorProfile[]>('/api/v1/vendors'),
+        apiFetch<Room[]>('/api/v1/rooms'),
       ]);
+      const safeResidents = Array.isArray(resList) ? resList : [];
       setSysInfo(infoRes);
-      setResidents(resList);
-      setEmailAccounts(emailRes);
-      setVendors(vendRes);
-      if (resList.length > 0) {
-        setInviteResId((prev) => prev || resList[0].id);
+      setResidents(safeResidents);
+      setEmailAccounts(Array.isArray(emailRes) ? emailRes : []);
+      setVendors(Array.isArray(vendRes) ? vendRes : []);
+      setRooms(Array.isArray(roomRes) ? roomRes : []);
+      if (safeResidents.length > 0) {
+        setInviteResId((prev) => prev || safeResidents[0].id);
       }
 
       try {
         const v = await apiFetch<VaultSecretMetadata[]>('/api/v1/vault');
-        setVaultSecrets(v);
+        setVaultSecrets(Array.isArray(v) ? v : []);
       } catch {
         // Vault may be locked (423)
       }
@@ -175,6 +218,129 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
       setCreatedInvite(res);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to generate invite.');
+    }
+  };
+
+  const startEditRoom = (room: Room) => {
+    setError(null);
+    setNotice(null);
+    setEditingRoomId(room.id);
+    setEditRoomName(room.name);
+    setEditRoomWeight(String(room.weight_milli));
+    setEditRoomBaseRent(
+      room.base_rent_cents !== null && room.base_rent_cents !== undefined
+        ? formatMinorUnitsForInput(room.base_rent_cents, defaultCurrency)
+        : ''
+    );
+    setEditRoomSubmeter(room.ha_submeter_entity_id ?? '');
+    setEditRoomActive(room.is_active);
+  };
+
+  const saveRoom = async (e: React.FormEvent, roomId: string) => {
+    e.preventDefault();
+    const trimmedName = editRoomName.trim();
+    const parsedWeight = Number.parseInt(editRoomWeight, 10);
+    if (!trimmedName) {
+      setError('Room name is required.');
+      return;
+    }
+    if (!Number.isFinite(parsedWeight) || parsedWeight < 1) {
+      setError('Room milli-weight must be an integer of at least 1.');
+      return;
+    }
+    let parsedRent: number | null = null;
+    if (editRoomBaseRent.trim()) {
+      const cents = parseMajorToMinorCents(editRoomBaseRent, defaultCurrency);
+      if (cents === null || cents < 0) {
+        setError('Base rent must be a valid non-negative amount.');
+        return;
+      }
+      parsedRent = cents;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await apiFetch<Room>(`/api/v1/rooms/${encodeURIComponent(roomId)}`, {
+        method: 'PATCH',
+        body: {
+          name: trimmedName,
+          weight_milli: parsedWeight,
+          base_rent_cents: parsedRent,
+          ha_submeter_entity_id: editRoomSubmeter.trim() || null,
+          is_active: editRoomActive,
+        },
+      });
+      setEditingRoomId(null);
+      setNotice(`Saved room ${updated?.name ?? trimmedName}.`);
+      await loadSettings();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update room.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startEditVendor = (vendor: VendorProfile) => {
+    setError(null);
+    setNotice(null);
+    setEditingVendorId(vendor.id);
+    setEditVendorName(vendor.vendor_name);
+    setEditVendorCategory(vendor.category);
+    const pm = PAYMENT_METHODS.includes(vendor.default_payment_method as PaymentMethod)
+      ? (vendor.default_payment_method as PaymentMethod)
+      : 'manual';
+    setEditVendorPaymentMethod(pm);
+    setEditVendorBpay(vendor.bpay_biller_code ?? '');
+    setEditVendorThreshold(
+      vendor.auto_approve_threshold !== undefined ? String(vendor.auto_approve_threshold) : '0.95'
+    );
+    setEditVendorAutoApprove(Boolean(vendor.auto_approve_enabled));
+  };
+
+  const saveVendor = async (e: React.FormEvent, vendor: VendorProfile) => {
+    e.preventDefault();
+    const trimmedName = editVendorName.trim();
+    if (!trimmedName) {
+      setError('Vendor name is required.');
+      return;
+    }
+    const trimmedBpay = editVendorBpay.trim();
+    if (trimmedBpay && !/^\d{3,10}$/.test(trimmedBpay)) {
+      setError('BPAY biller code must be 3 to 10 digits.');
+      return;
+    }
+    const parsedThreshold = Number(editVendorThreshold);
+    if (!Number.isFinite(parsedThreshold) || parsedThreshold < 0 || parsedThreshold > 1) {
+      setError('Auto-approve threshold must be between 0 and 1.');
+      return;
+    }
+    const body: Record<string, unknown> = {
+      vendor_name: trimmedName,
+      category: editVendorCategory,
+      default_payment_method: editVendorPaymentMethod,
+      bpay_biller_code: trimmedBpay || null,
+      auto_approve_threshold: parsedThreshold,
+    };
+    if (editVendorAutoApprove !== vendor.auto_approve_enabled) {
+      body.auto_approve_enabled = editVendorAutoApprove;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await apiFetch<VendorProfile>(
+        `/api/v1/vendors/${encodeURIComponent(vendor.id)}`,
+        {
+          method: 'PATCH',
+          body,
+        }
+      );
+      setEditingVendorId(null);
+      setNotice(`Saved vendor ${updated?.vendor_name ?? trimmedName}.`);
+      await loadSettings();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update vendor.');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -270,6 +436,142 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
           Save Household Settings
         </button>
       </form>
+
+      {/* Rooms & Sub-Meter Weights */}
+      <div className="sh-card p-4 space-y-3">
+        <div>
+          <h2 className="text-sm font-semibold flex items-center gap-2">
+            <Building2 className="h-4 w-4" />
+            Rooms & Sub-Meter Weights ({rooms.length})
+          </h2>
+          <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+            Adjust room milli-weights (1000 = 1.00×), base rent, active status, or Home Assistant sub-meter entity IDs inline.
+          </p>
+        </div>
+        {rooms.length === 0 ? (
+          <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+            No rooms configured yet.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {rooms.map((room) => (
+              <div
+                key={room.id}
+                className="p-2.5 rounded text-xs space-y-2"
+                style={{ backgroundColor: 'var(--sh-surface-muted)' }}
+              >
+                {editingRoomId === room.id ? (
+                  <form onSubmit={(e) => saveRoom(e, room.id)} className="space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <div>
+                        <label className="text-xs font-medium block mb-1">Room Name</label>
+                        <input
+                          className="sh-input text-xs"
+                          aria-label="Edit room name"
+                          value={editRoomName}
+                          onChange={(e) => setEditRoomName(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-medium block mb-1">Milli-Weight</label>
+                        <input
+                          className="sh-input text-xs font-mono"
+                          type="number"
+                          min={1}
+                          aria-label="Edit room milli-weight"
+                          value={editRoomWeight}
+                          onChange={(e) => setEditRoomWeight(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-medium block mb-1">Base Rent ({defaultCurrency})</label>
+                        <input
+                          className="sh-input text-xs font-mono"
+                          aria-label="Edit room base rent"
+                          placeholder="e.g. 280.00"
+                          value={editRoomBaseRent}
+                          onChange={(e) => setEditRoomBaseRent(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-medium block mb-1">Sub-meter Entity ID</label>
+                        <input
+                          className="sh-input text-xs font-mono"
+                          aria-label="Edit room sub-meter entity"
+                          placeholder="sensor.room_kwh"
+                          value={editRoomSubmeter}
+                          onChange={(e) => setEditRoomSubmeter(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs inline-flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={editRoomActive}
+                          onChange={(e) => setEditRoomActive(e.target.checked)}
+                        />
+                        Active room
+                      </label>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingRoomId(null)}
+                          className="sh-btn-secondary px-2.5 py-1 text-xs"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="sh-btn-primary px-3 py-1 text-xs"
+                        >
+                          Save Room
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-semibold">{room.name}</span>
+                      <span className="ml-2 font-mono" style={{ color: 'var(--sh-text-muted)' }}>
+                        Weight {room.weight_milli}
+                        {room.base_rent_cents !== null && room.base_rent_cents !== undefined
+                          ? ` · Rent ${formatMinorUnits(room.base_rent_cents, defaultCurrency)}`
+                          : ''}
+                        {room.ha_submeter_entity_id ? ` · ${room.ha_submeter_entity_id}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="font-mono text-xs px-2 py-0.5 rounded"
+                        style={
+                          room.is_active
+                            ? { backgroundColor: 'var(--sh-success-soft)', color: 'var(--sh-success)' }
+                            : { backgroundColor: 'var(--sh-warn-soft)', color: 'var(--sh-warn)' }
+                        }
+                      >
+                        {room.is_active ? 'Active' : 'Inactive'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => startEditRoom(room)}
+                        className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+                        aria-label={`Edit room ${room.name}`}
+                      >
+                        <Pencil className="h-3 w-3" /> Edit Room
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Encrypted Secret Vault */}
       <div className="sh-card p-4 space-y-3">
@@ -701,39 +1003,175 @@ export function SettingsPage({ me, house, onHouseUpdated }: SettingsPageProps) {
 
         <div className="sh-card p-4 space-y-3">
           <h2 className="text-sm font-semibold">Vendors ({vendors.length}) & Portable Archive</h2>
-          <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
-            Export an AES-256-GCM encrypted household archive excluding plaintext secrets.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={downloadArchive} className="sh-btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5">
-              <Download className="h-3.5 w-3.5" /> Export Encrypted Archive (.sharc)
-            </button>
-            <label className="sh-btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer">
-              <span>Import Archive (.sharc)</span>
-              <input
-                type="file"
-                accept=".sharc,.json"
-                className="hidden"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  setBusy(true);
-                  setError(null);
-                  try {
-                    const fd = new FormData();
-                    fd.append('file', file);
-                    await apiFetch('/api/v1/system/import-archive', { method: 'POST', body: fd });
-                    setNotice('Archive imported.');
-                    await loadSettings();
-                  } catch (err: unknown) {
-                    setError(err instanceof Error ? err.message : 'Archive import failed.');
-                  } finally {
-                    setBusy(false);
-                    e.target.value = '';
-                  }
-                }}
-              />
-            </label>
+          {vendors.length === 0 ? (
+            <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+              No vendor profiles registered yet.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {vendors.map((vendor) => (
+                <div
+                  key={vendor.id}
+                  className="p-2.5 rounded text-xs space-y-2"
+                  style={{ backgroundColor: 'var(--sh-surface-muted)' }}
+                >
+                  {editingVendorId === vendor.id ? (
+                    <form onSubmit={(e) => saveVendor(e, vendor)} className="space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="text-xs font-medium block mb-1">Vendor Name</label>
+                          <input
+                            className="sh-input text-xs"
+                            aria-label="Edit vendor name"
+                            value={editVendorName}
+                            onChange={(e) => setEditVendorName(e.target.value)}
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-medium block mb-1">Category</label>
+                          <select
+                            className="sh-input text-xs"
+                            aria-label="Edit vendor category"
+                            value={editVendorCategory}
+                            onChange={(e) => setEditVendorCategory(e.target.value as BillCategory)}
+                          >
+                            {BILL_CATEGORIES.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-xs font-medium block mb-1">Payment Method</label>
+                          <select
+                            className="sh-input text-xs"
+                            aria-label="Edit vendor payment method"
+                            value={editVendorPaymentMethod}
+                            onChange={(e) => setEditVendorPaymentMethod(e.target.value as PaymentMethod)}
+                          >
+                            {PAYMENT_METHODS.map((pm) => (
+                              <option key={pm} value={pm}>
+                                {pm}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-xs font-medium block mb-1">BPAY Biller Code</label>
+                          <input
+                            className="sh-input text-xs font-mono"
+                            aria-label="Edit vendor BPAY biller code"
+                            placeholder="e.g. 12345"
+                            value={editVendorBpay}
+                            onChange={(e) => setEditVendorBpay(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="text-xs inline-flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={editVendorAutoApprove}
+                              onChange={(e) => setEditVendorAutoApprove(e.target.checked)}
+                            />
+                            Auto-approve bills
+                          </label>
+                          <label className="text-xs inline-flex items-center gap-1.5">
+                            <span>Threshold</span>
+                            <input
+                              className="sh-input text-xs font-mono w-20"
+                              type="number"
+                              min={0}
+                              max={1}
+                              step={0.05}
+                              aria-label="Edit vendor auto-approve threshold"
+                              value={editVendorThreshold}
+                              onChange={(e) => setEditVendorThreshold(e.target.value)}
+                            />
+                          </label>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingVendorId(null)}
+                            className="sh-btn-secondary px-2.5 py-1 text-xs"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={busy}
+                            className="sh-btn-primary px-3 py-1 text-xs"
+                          >
+                            Save Vendor
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold">{vendor.vendor_name}</div>
+                        <div className="font-mono" style={{ color: 'var(--sh-text-muted)' }}>
+                          {vendor.category} · {vendor.default_payment_method}
+                          {vendor.bpay_biller_code ? ` · BPAY ${vendor.bpay_biller_code}` : ''}
+                          {' · '}
+                          {vendor.auto_approve_enabled ? 'Auto-approve on' : 'Manual review'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => startEditVendor(vendor)}
+                        className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+                        aria-label={`Edit vendor ${vendor.vendor_name}`}
+                      >
+                        <Pencil className="h-3 w-3" /> Edit Vendor
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--sh-border)' }}>
+            <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+              Export an AES-256-GCM encrypted household archive excluding plaintext secrets.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={downloadArchive} className="sh-btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5">
+                <Download className="h-3.5 w-3.5" /> Export Encrypted Archive (.sharc)
+              </button>
+              <label className="sh-btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer">
+                <span>Import Archive (.sharc)</span>
+                <input
+                  type="file"
+                  accept=".sharc,.json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setBusy(true);
+                    setError(null);
+                    try {
+                      const fd = new FormData();
+                      fd.append('file', file);
+                      await apiFetch('/api/v1/system/import-archive', { method: 'POST', body: fd });
+                      setNotice('Archive imported.');
+                      await loadSettings();
+                    } catch (err: unknown) {
+                      setError(err instanceof Error ? err.message : 'Archive import failed.');
+                    } finally {
+                      setBusy(false);
+                      e.target.value = '';
+                    }
+                  }}
+                />
+              </label>
+            </div>
           </div>
         </div>
       </div>

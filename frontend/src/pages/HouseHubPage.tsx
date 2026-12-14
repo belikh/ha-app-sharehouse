@@ -1,31 +1,46 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Calendar,
+  Camera,
+  CheckSquare,
+  ClipboardList,
   Download,
   Eye,
   FileCheck,
   History,
   MessageSquare,
+  Paperclip,
   Plus,
   ShieldCheck,
+  Trash2,
   Utensils,
   Wrench,
+  X,
 } from 'lucide-react';
 import { apiFetch, apiFetchBlob } from '../lib/ingress';
 import { formatShortDate } from '../lib/format';
 import type {
   Announcement,
+  AttachmentMetadata,
+  AttachmentPurpose,
   AuditEvent,
   AuditVerifyResponse,
   AuthMeResponse,
   CalendarEvent,
+  CalendarSubscription,
+  CalendarSubscriptionCreateResponse,
+  ConditionReport,
+  ConditionReportType,
+  ConditionStatus,
   HouseRulesDocument,
   HouseSettings,
   HouseholdAsset,
+  InspectionChecklist,
   MaintenanceTicket,
   MealPlan,
   Poll,
   ResidentPrivacySettings,
+  Room,
   SensorTransparencyResponse,
 } from '../lib/types';
 import { ErrorBanner } from '../components/ErrorBanner';
@@ -35,17 +50,71 @@ interface HouseHubPageProps {
   house: HouseSettings | null;
 }
 
-type HubTab = 'calendar' | 'polls' | 'maintenance' | 'info' | 'privacy' | 'audit';
+type HubTab = 'calendar' | 'polls' | 'maintenance' | 'inspections' | 'info' | 'privacy' | 'audit';
+
+interface ChecklistDraftItem {
+  area_name: string;
+  task_description: string;
+  effort_points: number;
+}
+
+interface AttachmentPreviewState {
+  attachmentId: string;
+  label: string;
+  url: string;
+  contentType: string;
+}
+
+const REPORT_TYPE_LABELS: Record<ConditionReportType, string> = {
+  entry_condition: 'Entry condition',
+  routine_inspection: 'Routine inspection',
+  exit_condition: 'Exit condition',
+  damage_evidence: 'Damage evidence',
+};
+
+const CONDITION_STATUS_LABELS: Record<ConditionStatus, string> = {
+  clean_undamaged: 'Clean & undamaged',
+  fair_wear: 'Fair wear',
+  pre_existing_defect: 'Pre-existing defect',
+  needs_repair: 'Needs repair',
+};
+
+function conditionStatusStyle(status: ConditionStatus): { backgroundColor: string; color: string } {
+  if (status === 'clean_undamaged') {
+    return { backgroundColor: 'var(--sh-success-soft)', color: 'var(--sh-success)' };
+  }
+  if (status === 'fair_wear') {
+    return { backgroundColor: 'var(--sh-info-soft)', color: 'var(--sh-info)' };
+  }
+  if (status === 'pre_existing_defect') {
+    return { backgroundColor: 'var(--sh-warn-soft)', color: 'var(--sh-warn)' };
+  }
+  return { backgroundColor: 'var(--sh-danger-soft)', color: 'var(--sh-danger)' };
+}
+
+function checklistStatusStyle(status: InspectionChecklist['status']): { backgroundColor: string; color: string } {
+  if (status === 'COMPLETED') {
+    return { backgroundColor: 'var(--sh-success-soft)', color: 'var(--sh-success)' };
+  }
+  if (status === 'IN_PROGRESS') {
+    return { backgroundColor: 'var(--sh-info-soft)', color: 'var(--sh-info)' };
+  }
+  return { backgroundColor: 'var(--sh-warn-soft)', color: 'var(--sh-warn)' };
+}
 
 export function HouseHubPage({ me, house }: HouseHubPageProps) {
   const isGuest = me.role === 'guest';
   const [tab, setTab] = useState<HubTab>('calendar');
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [meals, setMeals] = useState<MealPlan[]>([]);
+  const [subscriptions, setSubscriptions] = useState<CalendarSubscription[]>([]);
   const [icsFeedUrl, setIcsFeedUrl] = useState<string | null>(null);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [polls, setPolls] = useState<Poll[]>([]);
   const [tickets, setTickets] = useState<MaintenanceTicket[]>([]);
+  const [conditionReports, setConditionReports] = useState<ConditionReport[]>([]);
+  const [checklists, setChecklists] = useState<InspectionChecklist[]>([]);
+  const [rooms, setRooms] = useState<Room[]>([]);
   const [assets, setAssets] = useState<HouseholdAsset[]>([]);
   const [rules, setRules] = useState<HouseRulesDocument | null>(null);
   const [rulesHistory, setRulesHistory] = useState<Array<{ version: number; title: string; published_at?: string }>>([]);
@@ -57,6 +126,7 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [auditVerify, setAuditVerify] = useState<AuditVerifyResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   // Quick creation forms
   const [evTitle, setEvTitle] = useState('');
@@ -66,32 +136,72 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
   const [noticeTitle, setNoticeTitle] = useState('');
   const [noticeBody, setNoticeBody] = useState('');
 
+  // Condition report creation form
+  const [condReportType, setCondReportType] = useState<ConditionReportType>('routine_inspection');
+  const [condRoomId, setCondRoomId] = useState('');
+  const [condAreaLabel, setCondAreaLabel] = useState('');
+  const [condStatus, setCondStatus] = useState<ConditionStatus>('clean_undamaged');
+  const [condNotes, setCondNotes] = useState('');
+  const [condAttachment, setCondAttachment] = useState<AttachmentMetadata | null>(null);
+
+  // Inspection checklist creation form
+  const [chkTitle, setChkTitle] = useState('');
+  const [chkScheduledDate, setChkScheduledDate] = useState('');
+  const [chkItems, setChkItems] = useState<ChecklistDraftItem[]>([
+    { area_name: '', task_description: '', effort_points: 2 },
+  ]);
+
+  // Attachment preview viewer
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [attachmentPreview, setAttachmentPreview] = useState<AttachmentPreviewState | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (attachmentPreview?.url && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(attachmentPreview.url);
+      }
+    };
+  }, [attachmentPreview]);
+
   const loadTab = useCallback(async () => {
     setError(null);
     try {
       if (tab === 'calendar') {
         const cal = await apiFetch<CalendarEvent[]>('/api/v1/calendar/events');
-        setEvents(cal);
+        setEvents(Array.isArray(cal) ? cal : []);
         if (!isGuest) {
-          const m = await apiFetch<MealPlan[]>('/api/v1/meals');
-          setMeals(m);
+          const [m, subs] = await Promise.all([
+            apiFetch<MealPlan[]>('/api/v1/meals'),
+            apiFetch<CalendarSubscription[]>('/api/v1/calendar/subscriptions'),
+          ]);
+          setMeals(Array.isArray(m) ? m : []);
+          setSubscriptions(Array.isArray(subs) ? subs : []);
         }
       } else if (tab === 'polls') {
         const ann = await apiFetch<Announcement[]>('/api/v1/announcements');
-        setAnnouncements(ann);
+        setAnnouncements(Array.isArray(ann) ? ann : []);
         if (!isGuest) {
           const p = await apiFetch<Poll[]>('/api/v1/polls');
-          setPolls(p);
+          setPolls(Array.isArray(p) ? p : []);
         }
       } else if (tab === 'maintenance' && !isGuest) {
         const t = await apiFetch<MaintenanceTicket[]>('/api/v1/maintenance');
-        setTickets(t);
+        setTickets(Array.isArray(t) ? t : []);
+      } else if (tab === 'inspections' && !isGuest) {
+        const [reports, lists, roomList] = await Promise.all([
+          apiFetch<ConditionReport[]>('/api/v1/condition-reports'),
+          apiFetch<InspectionChecklist[]>('/api/v1/inspection-checklists'),
+          apiFetch<Room[]>('/api/v1/rooms'),
+        ]);
+        setConditionReports(Array.isArray(reports) ? reports : []);
+        setChecklists(Array.isArray(lists) ? lists : []);
+        setRooms(Array.isArray(roomList) ? roomList : []);
       } else if (tab === 'info') {
         const r = await apiFetch<HouseRulesDocument>('/api/v1/house-rules');
         setRules(r);
         if (!isGuest) {
           const a = await apiFetch<HouseholdAsset[]>('/api/v1/assets');
-          setAssets(a);
+          setAssets(Array.isArray(a) ? a : []);
         }
       } else if (tab === 'privacy' && !isGuest) {
         const [s, p] = await Promise.all([
@@ -105,7 +215,7 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
           apiFetch<{ total: number; items: AuditEvent[] }>('/api/v1/audit/events?limit=50'),
           apiFetch<AuditVerifyResponse>('/api/v1/audit/verify'),
         ]);
-        setAuditEvents(ev.items);
+        setAuditEvents(Array.isArray(ev?.items) ? ev.items : []);
         setAuditVerify(ver);
       }
     } catch (err: unknown) {
@@ -141,13 +251,160 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
   const mintIcsSubscription = async () => {
     setError(null);
     try {
-      const res = await apiFetch<{ feed_url: string }>('/api/v1/calendar/subscriptions', {
+      const res = await apiFetch<CalendarSubscriptionCreateResponse>('/api/v1/calendar/subscriptions', {
         method: 'POST',
         body: { include_bills: true, include_chores: true, include_meals: true },
       });
       setIcsFeedUrl(res.feed_url);
+      await loadTab();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to generate .ics feed.');
+    }
+  };
+
+  const revokeCalendarSubscription = async (subscriptionId: string) => {
+    setError(null);
+    setBusy(true);
+    try {
+      await apiFetch(`/api/v1/calendar/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+        method: 'DELETE',
+      });
+      await loadTab();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to revoke calendar subscription.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const uploadAttachmentFile = async (
+    file: File,
+    purpose: AttachmentPurpose
+  ): Promise<AttachmentMetadata> => {
+    setUploadingAttachment(true);
+    setError(null);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('purpose', purpose);
+      return await apiFetch<AttachmentMetadata>('/api/v1/attachments', {
+        method: 'POST',
+        body: fd,
+      });
+    } finally {
+      setUploadingAttachment(false);
+    }
+  };
+
+  const openAttachmentPreview = async (attachmentId: string, label: string) => {
+    setError(null);
+    setBusy(true);
+    try {
+      const { blob, contentType } = await apiFetchBlob(
+        `/api/v1/attachments/${encodeURIComponent(attachmentId)}`
+      );
+      const url = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : '';
+      setAttachmentPreview({ attachmentId, label, url, contentType });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to load attachment preview.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const closeAttachmentPreview = () => {
+    setAttachmentPreview(null);
+  };
+
+  const createConditionReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!condAreaLabel.trim()) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await apiFetch<ConditionReport>('/api/v1/condition-reports', {
+        method: 'POST',
+        body: {
+          report_type: condReportType,
+          room_id: condRoomId || null,
+          area_label: condAreaLabel.trim(),
+          condition_status: condStatus,
+          notes: condNotes.trim() || null,
+          photo_attachment_id: condAttachment?.id ?? null,
+        },
+      });
+      setCondAreaLabel('');
+      setCondNotes('');
+      setCondRoomId('');
+      setCondAttachment(null);
+      await loadTab();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to record condition report.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createInspectionChecklist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const validItems = chkItems
+      .map((it) => ({
+        area_name: it.area_name.trim(),
+        task_description: it.task_description.trim(),
+        effort_points: Math.min(5, Math.max(1, Math.trunc(it.effort_points) || 2)),
+      }))
+      .filter((it) => it.area_name.length > 0 && it.task_description.length > 0);
+    if (!chkTitle.trim() || validItems.length === 0) {
+      setError('Enter a checklist title and at least one item with an area and task description.');
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      await apiFetch<InspectionChecklist>('/api/v1/inspection-checklists', {
+        method: 'POST',
+        body: {
+          title: chkTitle.trim(),
+          scheduled_at: chkScheduledDate ? `${chkScheduledDate}T09:00:00Z` : null,
+          calendar_event_id: null,
+          items: validItems,
+        },
+      });
+      setChkTitle('');
+      setChkScheduledDate('');
+      setChkItems([{ area_name: '', task_description: '', effort_points: 2 }]);
+      await loadTab();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to create inspection checklist.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleChecklistItem = async (
+    checklistId: string,
+    itemId: string,
+    payload: { is_done?: boolean; claim?: boolean; photo_attachment_id?: string | null }
+  ) => {
+    setError(null);
+    setBusy(true);
+    try {
+      const updated = await apiFetch<InspectionChecklist>(
+        `/api/v1/inspection-checklists/${encodeURIComponent(checklistId)}/items/${encodeURIComponent(itemId)}/toggle`,
+        {
+          method: 'POST',
+          body: payload,
+        }
+      );
+      if (updated && updated.id) {
+        setChecklists((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      } else {
+        await loadTab();
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update checklist item.');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -221,6 +478,7 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
     { id: 'calendar', label: 'Calendar & Meals', icon: Calendar, show: true },
     { id: 'polls', label: 'Notices & Polls', icon: MessageSquare, show: true },
     { id: 'maintenance', label: 'Maintenance', icon: Wrench, show: !isGuest },
+    { id: 'inspections', label: 'Inspections & Condition', icon: ClipboardList, show: !isGuest },
     { id: 'info', label: 'Info, Assets & Rules', icon: FileCheck, show: true },
     { id: 'privacy', label: 'Privacy & Sensors', icon: Eye, show: !isGuest },
     { id: 'audit', label: 'Audit Log', icon: History, show: !isGuest },
@@ -261,7 +519,7 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
           {!isGuest && (
             <div className="sh-card p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold">Shared Calendar & Tokenized .ics Feed</h2>
+                <h2 className="text-sm font-semibold">Shared Calendar & Tokenised .ics Feed</h2>
                 <button type="button" onClick={mintIcsSubscription} className="sh-btn-secondary px-3 py-1 text-xs">
                   Generate .ics Calendar Feed URL
                 </button>
@@ -269,6 +527,60 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
               {icsFeedUrl && (
                 <div className="text-xs font-mono p-2 rounded break-all" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
                   {icsFeedUrl}
+                </div>
+              )}
+              {subscriptions.length > 0 && (
+                <div className="space-y-1.5 pt-2 border-t" style={{ borderColor: 'var(--sh-border)' }}>
+                  <div className="text-xs font-semibold">
+                    Calendar Feed Subscriptions ({subscriptions.length})
+                  </div>
+                  {subscriptions.map((sub) => {
+                    const scopes = [
+                      sub.include_bills ? 'Bills' : null,
+                      sub.include_chores ? 'Chores' : null,
+                      sub.include_meals ? 'Meals' : null,
+                    ]
+                      .filter(Boolean)
+                      .join(', ');
+                    return (
+                      <div
+                        key={sub.id}
+                        className="p-2 rounded text-xs flex flex-wrap items-center justify-between gap-2"
+                        style={{ backgroundColor: 'var(--sh-surface-muted)' }}
+                      >
+                        <div>
+                          <span className="font-mono font-semibold">{sub.id}</span>
+                          <span className="ml-2" style={{ color: 'var(--sh-text-muted)' }}>
+                            {scopes || 'Events only'} · Created {formatShortDate(sub.created_at)}
+                            {sub.last_accessed_at ? ` · Last fetched ${formatShortDate(sub.last_accessed_at)}` : ''}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="font-mono text-xs px-2 py-0.5 rounded"
+                            style={
+                              sub.is_active
+                                ? { backgroundColor: 'var(--sh-success-soft)', color: 'var(--sh-success)' }
+                                : { backgroundColor: 'var(--sh-warn-soft)', color: 'var(--sh-warn)' }
+                            }
+                          >
+                            {sub.is_active ? 'Active' : 'Revoked'}
+                          </span>
+                          {sub.is_active && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => revokeCalendarSubscription(sub.id)}
+                              className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+                              aria-label={`Revoke subscription ${sub.id}`}
+                            >
+                              <Trash2 className="h-3 w-3" /> Revoke
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
               <form onSubmit={createCalendarEvent} className="flex flex-wrap gap-2">
@@ -524,6 +836,439 @@ export function HouseHubPage({ me, house }: HouseHubPageProps) {
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'inspections' && !isGuest && (
+        <div className="space-y-4">
+          {attachmentPreview && (
+            <div className="sh-card p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold">Attachment Preview: {attachmentPreview.label}</h2>
+                  <div className="text-xs font-mono" style={{ color: 'var(--sh-text-muted)' }}>
+                    {attachmentPreview.attachmentId} · {attachmentPreview.contentType}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {attachmentPreview.url && (
+                    <a
+                      href={attachmentPreview.url}
+                      download={`attachment-${attachmentPreview.attachmentId}`}
+                      className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Download
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={closeAttachmentPreview}
+                    className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+                  >
+                    <X className="h-3.5 w-3.5" /> Close Preview
+                  </button>
+                </div>
+              </div>
+              {attachmentPreview.contentType.startsWith('image/') && attachmentPreview.url ? (
+                <img
+                  src={attachmentPreview.url}
+                  alt={attachmentPreview.label}
+                  className="max-h-80 rounded border object-contain"
+                  style={{ borderColor: 'var(--sh-border)' }}
+                />
+              ) : attachmentPreview.contentType === 'application/pdf' && attachmentPreview.url ? (
+                <iframe
+                  title={`Preview of ${attachmentPreview.label}`}
+                  src={attachmentPreview.url}
+                  className="w-full h-80 rounded border"
+                  style={{ borderColor: 'var(--sh-border)' }}
+                />
+              ) : (
+                <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+                  Attachment loaded ({attachmentPreview.contentType}). Use Download to save locally.
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Condition Reports */}
+            <div className="sh-card p-4 space-y-3">
+              <h2 className="text-sm font-semibold flex items-center gap-1.5">
+                <Camera className="h-4 w-4" />
+                Condition Reports ({conditionReports.length})
+              </h2>
+              <form onSubmit={createConditionReport} className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    className="sh-input text-xs"
+                    aria-label="Condition report type"
+                    value={condReportType}
+                    onChange={(e) => setCondReportType(e.target.value as ConditionReportType)}
+                  >
+                    <option value="entry_condition">Entry condition</option>
+                    <option value="routine_inspection">Routine inspection</option>
+                    <option value="exit_condition">Exit condition</option>
+                    <option value="damage_evidence">Damage evidence</option>
+                  </select>
+                  <select
+                    className="sh-input text-xs"
+                    aria-label="Condition report status"
+                    value={condStatus}
+                    onChange={(e) => setCondStatus(e.target.value as ConditionStatus)}
+                  >
+                    <option value="clean_undamaged">Clean & undamaged</option>
+                    <option value="fair_wear">Fair wear</option>
+                    <option value="pre_existing_defect">Pre-existing defect</option>
+                    <option value="needs_repair">Needs repair</option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    className="sh-input text-xs"
+                    placeholder="Area label (e.g. Kitchen benchtop)"
+                    value={condAreaLabel}
+                    onChange={(e) => setCondAreaLabel(e.target.value)}
+                    required
+                  />
+                  <select
+                    className="sh-input text-xs"
+                    aria-label="Condition report room"
+                    value={condRoomId}
+                    onChange={(e) => setCondRoomId(e.target.value)}
+                  >
+                    <option value="">Common area / whole house</option>
+                    {rooms.map((rm) => (
+                      <option key={rm.id} value={rm.id}>
+                        {rm.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <input
+                  className="sh-input text-xs"
+                  placeholder="Condition notes (optional)"
+                  value={condNotes}
+                  onChange={(e) => setCondNotes(e.target.value)}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="sh-btn-secondary px-2.5 py-1.5 text-xs inline-flex items-center gap-1 cursor-pointer">
+                      <Paperclip className="h-3.5 w-3.5" />
+                      <span>{uploadingAttachment ? 'Uploading...' : 'Attach Condition Photo'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,application/pdf"
+                        className="hidden"
+                        aria-label="Upload condition photo"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          try {
+                            const uploaded = await uploadAttachmentFile(file, 'condition_photo');
+                            setCondAttachment(uploaded);
+                          } catch (err: unknown) {
+                            setError(err instanceof Error ? err.message : 'Failed to upload condition photo.');
+                          } finally {
+                            e.target.value = '';
+                          }
+                        }}
+                      />
+                    </label>
+                    {condAttachment && (
+                      <span className="text-xs font-mono inline-flex items-center gap-1.5">
+                        <span>{condAttachment.filename}</span>
+                        <button
+                          type="button"
+                          onClick={() => openAttachmentPreview(condAttachment.id, condAttachment.filename)}
+                          className="sh-btn-secondary px-2 py-0.5 text-xs"
+                        >
+                          Preview
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCondAttachment(null)}
+                          className="sh-btn-secondary px-2 py-0.5 text-xs"
+                        >
+                          Clear
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                  <button type="submit" disabled={busy || uploadingAttachment} className="sh-btn-primary px-3 py-1.5 text-xs">
+                    Record Condition Report
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-2 pt-2 border-t" style={{ borderColor: 'var(--sh-border)' }}>
+                {conditionReports.length === 0 ? (
+                  <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+                    No condition reports recorded yet.
+                  </p>
+                ) : (
+                  conditionReports.map((rep) => {
+                    const roomName = rep.room_id ? rooms.find((r) => r.id === rep.room_id)?.name : null;
+                    return (
+                      <div
+                        key={rep.id}
+                        className="p-2.5 rounded text-xs space-y-1.5"
+                        style={{ backgroundColor: 'var(--sh-surface-muted)' }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-semibold">
+                            {rep.area_label}
+                            {roomName ? ` (${roomName})` : ''}
+                          </div>
+                          <span
+                            className="font-mono text-xs px-2 py-0.5 rounded"
+                            style={conditionStatusStyle(rep.condition_status)}
+                          >
+                            {CONDITION_STATUS_LABELS[rep.condition_status] ?? rep.condition_status}
+                          </span>
+                        </div>
+                        <div style={{ color: 'var(--sh-text-muted)' }}>
+                          {REPORT_TYPE_LABELS[rep.report_type] ?? rep.report_type} · Observed {formatShortDate(rep.observed_at)}
+                        </div>
+                        {rep.notes && <div>{rep.notes}</div>}
+                        {rep.photo_attachment_id && (
+                          <div>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => openAttachmentPreview(rep.photo_attachment_id!, rep.area_label)}
+                              className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+                            >
+                              <Eye className="h-3.5 w-3.5" /> View Photo
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Inspection Checklists */}
+            <div className="sh-card p-4 space-y-3">
+              <h2 className="text-sm font-semibold flex items-center gap-1.5">
+                <CheckSquare className="h-4 w-4" />
+                Inspection Checklists ({checklists.length})
+              </h2>
+              <form onSubmit={createInspectionChecklist} className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    className="sh-input text-xs sm:col-span-2"
+                    placeholder="Checklist title (e.g. Q4 Routine Inspection)"
+                    value={chkTitle}
+                    onChange={(e) => setChkTitle(e.target.value)}
+                    required
+                  />
+                  <input
+                    type="date"
+                    className="sh-input text-xs font-mono"
+                    aria-label="Scheduled inspection date"
+                    value={chkScheduledDate}
+                    onChange={(e) => setChkScheduledDate(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  {chkItems.map((item, idx) => (
+                    <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
+                      <input
+                        className="sh-input text-xs sm:col-span-4"
+                        placeholder="Area (e.g. Bathroom)"
+                        value={item.area_name}
+                        onChange={(e) =>
+                          setChkItems((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, area_name: e.target.value } : row))
+                          )
+                        }
+                        required
+                      />
+                      <input
+                        className="sh-input text-xs sm:col-span-5"
+                        placeholder="Task description"
+                        value={item.task_description}
+                        onChange={(e) =>
+                          setChkItems((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, task_description: e.target.value } : row))
+                          )
+                        }
+                        required
+                      />
+                      <select
+                        className="sh-input text-xs font-mono sm:col-span-2"
+                        aria-label={`Effort points for item ${idx + 1}`}
+                        value={item.effort_points}
+                        onChange={(e) =>
+                          setChkItems((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, effort_points: Number(e.target.value) } : row
+                            )
+                          )
+                        }
+                      >
+                        {[1, 2, 3, 4, 5].map((pts) => (
+                          <option key={pts} value={pts}>
+                            {pts} pt{pts > 1 ? 's' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      {chkItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setChkItems((prev) => prev.filter((_, i) => i !== idx))}
+                          className="sh-btn-secondary px-2 py-1 text-xs sm:col-span-1"
+                          aria-label={`Remove checklist item ${idx + 1}`}
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setChkItems((prev) => [...prev, { area_name: '', task_description: '', effort_points: 2 }])
+                    }
+                    className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Checklist Item
+                  </button>
+                  <button type="submit" disabled={busy} className="sh-btn-primary px-3 py-1.5 text-xs">
+                    Create Checklist
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--sh-border)' }}>
+                {checklists.length === 0 ? (
+                  <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+                    No inspection checklists created yet.
+                  </p>
+                ) : (
+                  checklists.map((chk) => {
+                    const doneCount = chk.items.filter((it) => it.is_done).length;
+                    return (
+                      <div
+                        key={chk.id}
+                        className="p-3 rounded border space-y-2"
+                        style={{ borderColor: 'var(--sh-border)' }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-sm font-semibold">{chk.title}</div>
+                            <div className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+                              {doneCount}/{chk.items.length} done
+                              {chk.scheduled_at ? ` · Scheduled ${formatShortDate(chk.scheduled_at)}` : ''}
+                            </div>
+                          </div>
+                          <span
+                            className="font-mono text-xs px-2 py-0.5 rounded"
+                            style={checklistStatusStyle(chk.status)}
+                          >
+                            {chk.status}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          {chk.items.map((item) => {
+                            const claimedByMe = item.claimed_by_resident_id === me.resident_id;
+                            return (
+                              <div
+                                key={item.id}
+                                className="p-2 rounded text-xs flex flex-wrap items-center justify-between gap-2"
+                                style={{ backgroundColor: 'var(--sh-surface-muted)' }}
+                              >
+                                <div className="space-y-0.5">
+                                  <div className={item.is_done ? 'line-through font-medium' : 'font-medium'}>
+                                    {item.area_name}: {item.task_description}
+                                  </div>
+                                  <div className="font-mono" style={{ color: 'var(--sh-text-muted)' }}>
+                                    {item.effort_points} pts
+                                    {item.claimed_by_resident_id ? ` · Claimed` : ' · Unclaimed'}
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      toggleChecklistItem(chk.id, item.id, { is_done: !item.is_done })
+                                    }
+                                    className={item.is_done ? 'sh-btn-secondary px-2 py-1 text-xs' : 'sh-btn-primary px-2 py-1 text-xs'}
+                                  >
+                                    {item.is_done ? 'Reopen' : 'Mark Done'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      toggleChecklistItem(chk.id, item.id, { claim: !claimedByMe })
+                                    }
+                                    className="sh-btn-secondary px-2 py-1 text-xs"
+                                  >
+                                    {claimedByMe ? 'Unclaim' : 'Claim'}
+                                  </button>
+                                  <label className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1 cursor-pointer">
+                                    <Paperclip className="h-3 w-3" />
+                                    <span>Photo</span>
+                                    <input
+                                      type="file"
+                                      accept="image/png,image/jpeg,image/webp,application/pdf"
+                                      className="hidden"
+                                      aria-label={`Upload photo for ${item.area_name}`}
+                                      onChange={async (e) => {
+                                        const file = e.target.files?.[0];
+                                        if (!file) return;
+                                        try {
+                                          const uploaded = await uploadAttachmentFile(file, 'inspection_photo');
+                                          await toggleChecklistItem(chk.id, item.id, {
+                                            photo_attachment_id: uploaded.id,
+                                          });
+                                        } catch (err: unknown) {
+                                          setError(
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'Failed to attach inspection photo.'
+                                          );
+                                        } finally {
+                                          e.target.value = '';
+                                        }
+                                      }}
+                                    />
+                                  </label>
+                                  {item.photo_attachment_id && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        openAttachmentPreview(
+                                          item.photo_attachment_id!,
+                                          `${item.area_name}: ${item.task_description}`
+                                        )
+                                      }
+                                      className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+                                    >
+                                      <Eye className="h-3 w-3" /> View Photo
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

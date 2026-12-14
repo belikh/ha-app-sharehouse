@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Check,
   EyeOff,
+  GitBranch,
   Landmark,
   RefreshCw,
   Shield,
@@ -17,6 +18,7 @@ import type {
   BankConnection,
   BankTransactionEvent,
   BankTransactionRule,
+  BankTransactionSplit,
   CashflowForecastResponse,
   HouseSettings,
   ReconciliationCandidate,
@@ -38,6 +40,11 @@ export function BankingPage({ me, house }: BankingPageProps) {
   const [connections, setConnections] = useState<BankConnection[]>([]);
   const [quarantine, setQuarantine] = useState<BankTransactionEvent[]>([]);
   const [sharedTxs, setSharedTxs] = useState<BankTransactionEvent[]>([]);
+  const [sharedSplits, setSharedSplits] = useState<BankTransactionSplit[]>([]);
+  const [splitBillFilter, setSplitBillFilter] = useState('');
+  const [selectedSplitKey, setSelectedSplitKey] = useState<string | null>(null);
+  const [eventSplitsMap, setEventSplitsMap] = useState<Record<string, BankTransactionSplit[]>>({});
+  const [loadingSplitsEventId, setLoadingSplitsEventId] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<ReconciliationCandidate[]>([]);
   const [forecast, setForecast] = useState<CashflowForecastResponse | null>(null);
   const [rules, setRules] = useState<BankTransactionRule[]>([]);
@@ -61,16 +68,26 @@ export function BankingPage({ me, house }: BankingPageProps) {
 
   const allAccounts = connections.flatMap((c) => c.accounts);
 
+  const loadSharedSplits = useCallback(async (billId?: string) => {
+    const query = billId?.trim()
+      ? `/api/v1/banking/transactions/splits?limit=50&bill_id=${encodeURIComponent(billId.trim())}`
+      : '/api/v1/banking/transactions/splits?limit=50';
+    const res = await apiFetch<BankTransactionSplit[]>(query);
+    setSharedSplits(Array.isArray(res) ? res : []);
+  }, []);
+
   const loadBanking = useCallback(async () => {
     setError(null);
     setIsVaultLocked(false);
     try {
-      const [txRes, fcRes] = await Promise.all([
+      const [txRes, fcRes, splitsRes] = await Promise.all([
         apiFetch<{ total: number; items: BankTransactionEvent[] }>('/api/v1/banking/transactions?limit=50'),
         apiFetch<CashflowForecastResponse>('/api/v1/banking/cashflow-forecast?horizon_days=60'),
+        apiFetch<BankTransactionSplit[]>('/api/v1/banking/transactions/splits?limit=50'),
       ]);
-      setSharedTxs(txRes.items);
+      setSharedTxs(Array.isArray(txRes?.items) ? txRes.items : []);
       setForecast(fcRes);
+      setSharedSplits(Array.isArray(splitsRes) ? splitsRes : []);
 
       if (isAdmin) {
         const [connRes, qRes, recRes, ruleRes, resRes, vendRes] = await Promise.all([
@@ -81,13 +98,14 @@ export function BankingPage({ me, house }: BankingPageProps) {
           apiFetch<Resident[]>('/api/v1/residents'),
           apiFetch<VendorProfile[]>('/api/v1/vendors'),
         ]);
-        setConnections(connRes);
-        setQuarantine(qRes.items);
-        setCandidates(recRes);
-        setRules(ruleRes);
-        setResidents(resRes);
-        setVendors(vendRes);
-        const firstAcctId = connRes.flatMap((c) => c.accounts)[0]?.id ?? '';
+        const safeConns = Array.isArray(connRes) ? connRes : [];
+        setConnections(safeConns);
+        setQuarantine(Array.isArray(qRes?.items) ? qRes.items : []);
+        setCandidates(Array.isArray(recRes) ? recRes : []);
+        setRules(Array.isArray(ruleRes) ? ruleRes : []);
+        setResidents(Array.isArray(resRes) ? resRes : []);
+        setVendors(Array.isArray(vendRes) ? vendRes : []);
+        const firstAcctId = safeConns.flatMap((c) => c.accounts)[0]?.id ?? '';
         setImportAccountId((prev) => prev || firstAcctId);
       }
     } catch (err: unknown) {
@@ -96,6 +114,42 @@ export function BankingPage({ me, house }: BankingPageProps) {
       setError(msg);
     }
   }, [isAdmin]);
+
+  const inspectEventSplits = async (eventId: string, panelKey: string) => {
+    if (selectedSplitKey === panelKey) {
+      setSelectedSplitKey(null);
+      return;
+    }
+    setSelectedSplitKey(panelKey);
+    setLoadingSplitsEventId(eventId);
+    setError(null);
+    try {
+      const res = await apiFetch<BankTransactionSplit[]>(
+        `/api/v1/banking/transactions/${encodeURIComponent(eventId)}/splits`
+      );
+      setEventSplitsMap((prev) => ({
+        ...prev,
+        [eventId]: Array.isArray(res) ? res : [],
+      }));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to load transaction splits.');
+    } finally {
+      setLoadingSplitsEventId(null);
+    }
+  };
+
+  const applySplitFilter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await loadSharedSplits(splitBillFilter);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to filter transaction splits.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     loadBanking();
@@ -524,39 +578,92 @@ export function BankingPage({ me, house }: BankingPageProps) {
               <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>Quarantine inbox is clear.</p>
             ) : (
               <div className="space-y-2">
-                {quarantine.map((tx) => (
-                  <div key={tx.event_id} className="rounded p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-sm">{tx.counterparty_name || tx.description}</span>
-                        <TrustBadge trust={tx.trust_level} />
+                {quarantine.map((tx) => {
+                  const panelKey = `quarantine:${tx.event_id}`;
+                  const isExpanded = selectedSplitKey === panelKey;
+                  const splitsForTx = eventSplitsMap[tx.event_id] ?? [];
+                  return (
+                    <div key={tx.event_id} className="rounded p-3 space-y-2" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-sm">{tx.counterparty_name || tx.description}</span>
+                            <TrustBadge trust={tx.trust_level} />
+                          </div>
+                          <div className="text-xs font-mono" style={{ color: 'var(--sh-text-muted)' }}>
+                            {tx.direction.toUpperCase()} {formatMinorUnits(tx.amount_cents, tx.currency)} · {formatShortDate(tx.occurred_at)} · {tx.osko_reference || tx.description}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => inspectEventSplits(tx.event_id, panelKey)}
+                            className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+                          >
+                            <GitBranch className="h-3.5 w-3.5" />
+                            {isExpanded ? 'Hide Splits' : 'View Splits'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => promoteTx(tx.event_id, null, tx.osko_reference || tx.description)}
+                            className="sh-btn-primary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+                          >
+                            <ArrowUpRight className="h-3.5 w-3.5" />
+                            Promote to Shared
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => dismissTx(tx.event_id)}
+                            className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
+                          >
+                            <EyeOff className="h-3.5 w-3.5" />
+                            Keep Private
+                          </button>
+                        </div>
                       </div>
-                      <div className="text-xs font-mono" style={{ color: 'var(--sh-text-muted)' }}>
-                        {tx.direction.toUpperCase()} {formatMinorUnits(tx.amount_cents, tx.currency)} · {formatShortDate(tx.occurred_at)} · {tx.osko_reference || tx.description}
-                      </div>
+                      {isExpanded && (
+                        <div className="pt-2 border-t space-y-1.5" style={{ borderColor: 'var(--sh-border)' }}>
+                          {loadingSplitsEventId === tx.event_id ? (
+                            <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>Loading child splits...</p>
+                          ) : splitsForTx.length === 0 ? (
+                            <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+                              No child splits recorded for this transaction.
+                            </p>
+                          ) : (
+                            splitsForTx.map((sp) => (
+                              <div key={sp.id} className="flex flex-wrap items-center justify-between gap-2 text-xs p-2 rounded border" style={{ borderColor: 'var(--sh-border)' }}>
+                                <div>
+                                  <span className="font-medium">{sp.split_label}</span>
+                                  <span
+                                    className="ml-2 font-mono px-1.5 py-0.5 rounded"
+                                    style={
+                                      sp.visibility_scope === 'SHARED_HOUSE'
+                                        ? { backgroundColor: 'var(--sh-success-soft)', color: 'var(--sh-success)' }
+                                        : { backgroundColor: 'var(--sh-warn-soft)', color: 'var(--sh-warn)' }
+                                    }
+                                  >
+                                    {sp.visibility_scope}
+                                  </span>
+                                  {sp.bill_id && (
+                                    <span className="ml-2 font-mono" style={{ color: 'var(--sh-text-muted)' }}>
+                                      Bill {sp.bill_id}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="font-mono font-semibold text-right">
+                                  {formatMinorUnits(sp.amount_cents, tx.currency)}
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <div className="flex gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => promoteTx(tx.event_id, null, tx.osko_reference || tx.description)}
-                        className="sh-btn-primary px-2.5 py-1 text-xs inline-flex items-center gap-1"
-                      >
-                        <ArrowUpRight className="h-3.5 w-3.5" />
-                        Promote to Shared
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => dismissTx(tx.event_id)}
-                        className="sh-btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1"
-                      >
-                        <EyeOff className="h-3.5 w-3.5" />
-                        Keep Private
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -688,18 +795,200 @@ export function BankingPage({ me, house }: BankingPageProps) {
           </p>
         ) : (
           <div className="space-y-1.5">
-            {sharedTxs.map((tx) => (
-              <div key={tx.event_id} className="flex flex-wrap items-center justify-between gap-2 p-2 rounded text-xs" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
-                <div>
-                  <span className="font-medium">{tx.counterparty_name || tx.description}</span>
-                  <span className="ml-2"><TrustBadge trust={tx.trust_level} /></span>
+            {sharedTxs.map((tx) => {
+              const panelKey = `shared:${tx.event_id}`;
+              const isExpanded = selectedSplitKey === panelKey;
+              const splitsForTx = eventSplitsMap[tx.event_id] ?? [];
+              return (
+                <div key={tx.event_id} className="p-2 rounded text-xs space-y-2" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-medium">{tx.counterparty_name || tx.description}</span>
+                      <span className="ml-2"><TrustBadge trust={tx.trust_level} /></span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => inspectEventSplits(tx.event_id, panelKey)}
+                        className="sh-btn-secondary px-2 py-1 text-xs inline-flex items-center gap-1"
+                      >
+                        <GitBranch className="h-3 w-3" />
+                        {isExpanded ? 'Hide Splits' : 'View Splits'}
+                      </button>
+                      <div className="font-mono font-semibold text-right">
+                        {tx.direction === 'debit' ? '-' : '+'}
+                        {formatMinorUnits(tx.amount_cents, tx.currency)}
+                      </div>
+                    </div>
+                  </div>
+                  {isExpanded && (
+                    <div className="pt-2 border-t space-y-1.5" style={{ borderColor: 'var(--sh-border)' }}>
+                      {loadingSplitsEventId === tx.event_id ? (
+                        <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>Loading child splits...</p>
+                      ) : splitsForTx.length === 0 ? (
+                        <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+                          No child splits recorded for this transaction.
+                        </p>
+                      ) : (
+                        splitsForTx.map((sp) => (
+                          <div key={sp.id} className="flex flex-wrap items-center justify-between gap-2 text-xs p-2 rounded border" style={{ borderColor: 'var(--sh-border)' }}>
+                            <div>
+                              <span className="font-medium">{sp.split_label}</span>
+                              <span
+                                className="ml-2 font-mono px-1.5 py-0.5 rounded"
+                                style={
+                                  sp.visibility_scope === 'SHARED_HOUSE'
+                                    ? { backgroundColor: 'var(--sh-success-soft)', color: 'var(--sh-success)' }
+                                    : { backgroundColor: 'var(--sh-warn-soft)', color: 'var(--sh-warn)' }
+                                }
+                              >
+                                {sp.visibility_scope}
+                              </span>
+                              {sp.bill_id && (
+                                <span className="ml-2 font-mono" style={{ color: 'var(--sh-text-muted)' }}>
+                                  Bill {sp.bill_id}
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono font-semibold text-right">
+                              {formatMinorUnits(sp.amount_cents, tx.currency)}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
                 </div>
-                <div className="font-mono font-semibold">
-                  {tx.direction === 'debit' ? '-' : '+'}
-                  {formatMinorUnits(tx.amount_cents, tx.currency)}
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Promoted Shared Transaction Splits (Parent MIXED_PERSONAL Totals Stay Isolated) */}
+      <div className="sh-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold flex items-center gap-1.5">
+              <GitBranch className="h-4 w-4" />
+              Promoted Shared Transaction Splits ({sharedSplits.length})
+            </h2>
+            <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+              Partial splits promoted from mixed personal accounts. Parent personal totals remain isolated in <code className="font-mono">PRIVATE_QUARANTINE</code>.
+            </p>
+          </div>
+          <form onSubmit={applySplitFilter} className="flex flex-wrap items-center gap-1.5">
+            <input
+              className="sh-input text-xs font-mono w-40"
+              placeholder="Filter by bill ID..."
+              aria-label="Filter shared splits by bill ID"
+              value={splitBillFilter}
+              onChange={(e) => setSplitBillFilter(e.target.value)}
+            />
+            <button type="submit" disabled={busy} className="sh-btn-secondary px-2.5 py-1.5 text-xs">
+              Filter Splits
+            </button>
+            {splitBillFilter && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setSplitBillFilter('');
+                  setBusy(true);
+                  setError(null);
+                  try {
+                    await loadSharedSplits();
+                  } catch (err: unknown) {
+                    setError(err instanceof Error ? err.message : 'Failed to reload splits.');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="sh-btn-secondary px-2.5 py-1.5 text-xs"
+              >
+                Clear
+              </button>
+            )}
+          </form>
+        </div>
+
+        {sharedSplits.length === 0 ? (
+          <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+            No shared transaction splits recorded yet.
+          </p>
+        ) : (
+          <div className="space-y-1.5">
+            {sharedSplits.map((sp) => {
+              const panelKey = `split:${sp.id}`;
+              const isEventExpanded = selectedSplitKey === panelKey;
+              const eventSplits = eventSplitsMap[sp.bank_tx_event_id] ?? [];
+              return (
+                <div key={sp.id} className="p-2.5 rounded text-xs space-y-2" style={{ backgroundColor: 'var(--sh-surface-muted)' }}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-semibold">{sp.split_label}</span>
+                      <span
+                        className="ml-2 font-mono px-1.5 py-0.5 rounded"
+                        style={{ backgroundColor: 'var(--sh-success-soft)', color: 'var(--sh-success)' }}
+                      >
+                        {sp.visibility_scope}
+                      </span>
+                      <span className="ml-2 font-mono" style={{ color: 'var(--sh-text-muted)' }}>
+                        {formatShortDate(sp.created_at)}
+                        {sp.bill_id ? ` · Bill ${sp.bill_id}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => inspectEventSplits(sp.bank_tx_event_id, panelKey)}
+                        className="sh-btn-secondary px-2 py-1 text-xs"
+                      >
+                        {isEventExpanded ? 'Hide Event Splits' : 'Inspect Event Splits'}
+                      </button>
+                      <div className="font-mono font-semibold text-right">
+                        {formatMinorUnits(sp.amount_cents, defaultCurrency)}
+                      </div>
+                    </div>
+                  </div>
+                  {isEventExpanded && (
+                    <div className="pt-2 border-t space-y-1" style={{ borderColor: 'var(--sh-border)' }}>
+                      <div className="font-mono text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+                        Event {sp.bank_tx_event_id} splits ({eventSplits.length})
+                      </div>
+                      {loadingSplitsEventId === sp.bank_tx_event_id ? (
+                        <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>Loading event splits...</p>
+                      ) : eventSplits.length === 0 ? (
+                        <p className="text-xs" style={{ color: 'var(--sh-text-muted)' }}>
+                          No visible child splits for this event.
+                        </p>
+                      ) : (
+                        eventSplits.map((child) => (
+                          <div key={child.id} className="flex flex-wrap items-center justify-between gap-2 p-1.5 rounded border" style={{ borderColor: 'var(--sh-border)' }}>
+                            <div>
+                              <span className="font-medium">{child.split_label}</span>
+                              <span
+                                className="ml-2 font-mono px-1.5 py-0.5 rounded"
+                                style={
+                                  child.visibility_scope === 'SHARED_HOUSE'
+                                    ? { backgroundColor: 'var(--sh-success-soft)', color: 'var(--sh-success)' }
+                                    : { backgroundColor: 'var(--sh-warn-soft)', color: 'var(--sh-warn)' }
+                                }
+                              >
+                                {child.visibility_scope}
+                              </span>
+                            </div>
+                            <div className="font-mono font-semibold text-right">
+                              {formatMinorUnits(child.amount_cents, defaultCurrency)}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

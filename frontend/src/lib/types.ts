@@ -440,6 +440,17 @@ export interface BankTransactionRule {
   is_active: boolean;
 }
 
+export interface BankTransactionSplit {
+  id: string;
+  bank_tx_event_id: string;
+  split_label: string;
+  amount_cents: number;
+  visibility_scope: 'PRIVATE_QUARANTINE' | 'SHARED_HOUSE';
+  bill_id?: string | null;
+  resident_id?: string | null;
+  created_at: string;
+}
+
 export interface ChoreDefinition {
   id: string;
   name: string;
@@ -540,6 +551,84 @@ export interface CalendarEvent {
   all_day: boolean;
   visibility: 'PUBLIC_GUEST' | 'HOUSE';
   color_token?: string | null;
+}
+
+export interface CalendarSubscription {
+  id: string;
+  resident_id: string;
+  include_bills: boolean;
+  include_chores: boolean;
+  include_meals: boolean;
+  is_active: boolean;
+  last_accessed_at?: string | null;
+  created_at: string;
+}
+
+export interface CalendarSubscriptionCreateResponse {
+  subscription: CalendarSubscription;
+  feed_url: string;
+}
+
+export type AttachmentPurpose =
+  | 'asset_receipt'
+  | 'asset_manual'
+  | 'condition_photo'
+  | 'inspection_photo'
+  | 'payment_proof'
+  | 'consumable_receipt'
+  | 'maintenance_photo';
+
+export interface AttachmentMetadata {
+  id: string;
+  filename: string;
+  detected_mime_type: string;
+  byte_size: number;
+  content_sha256: string;
+  created_at: string;
+}
+
+export type ConditionReportType =
+  | 'entry_condition'
+  | 'routine_inspection'
+  | 'exit_condition'
+  | 'damage_evidence';
+
+export type ConditionStatus =
+  | 'clean_undamaged'
+  | 'fair_wear'
+  | 'pre_existing_defect'
+  | 'needs_repair';
+
+export interface ConditionReport {
+  id: string;
+  report_type: ConditionReportType;
+  room_id?: string | null;
+  area_label: string;
+  condition_status: ConditionStatus;
+  notes?: string | null;
+  photo_attachment_id?: string | null;
+  reported_by_resident_id: string;
+  observed_at: string;
+}
+
+export interface InspectionChecklistItem {
+  id: string;
+  area_name: string;
+  task_description: string;
+  effort_points: number;
+  claimed_by_resident_id?: string | null;
+  is_done: boolean;
+  completed_at?: string | null;
+  photo_attachment_id?: string | null;
+}
+
+export interface InspectionChecklist {
+  id: string;
+  title: string;
+  scheduled_at?: string | null;
+  calendar_event_id?: string | null;
+  status: 'OPEN' | 'IN_PROGRESS' | 'COMPLETED';
+  items: InspectionChecklistItem[];
 }
 
 export interface MealPlan {
@@ -653,14 +742,27 @@ export interface EmailAccount {
   oauth_refresh_expires_at?: string | null;
 }
 
+export type PaymentMethod = 'manual' | 'autopay' | 'direct_debit' | 'payto';
+
 export interface VendorProfile {
   id: string;
   vendor_slug: string;
   vendor_name: string;
   category: BillCategory;
   default_currency: string;
-  default_payment_method: string;
+  bpay_biller_code?: string | null;
+  bpay_crn_type?: 'fixed' | 'variable' | null;
+  expected_bpay_crn?: string | null;
+  sender_domains?: string[];
+  dkim_domains?: string[];
+  bank_biller_aliases?: string[];
+  default_payment_method: PaymentMethod | string;
+  default_paid_by_resident_id?: string | null;
+  default_split_rule?: Record<string, unknown>;
   auto_approve_enabled: boolean;
+  auto_approve_threshold?: number;
+  pdf_password_vault_secret_id?: string | null;
+  template_id?: string | null;
 }
 
 export interface SensorTransparencyResponse {
