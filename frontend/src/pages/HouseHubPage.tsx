@@ -63,8 +63,8 @@ const METER_KIND_LABELS: Record<MeterKind, string> = {
 const SENSOR_SOURCE_LABELS: Record<string, string> = {
   resident_power_meter: 'Personal device',
   room_submeter: 'Room sub-meter',
-  privacy_opt_in: 'Opt-in sensor',
-  presence: 'Presence',
+  privacy_submeter: 'Opt-in sensor',
+  presence_opt_in: 'Presence',
 };
 
 function parsePercentToBps(raw: string): number | null {

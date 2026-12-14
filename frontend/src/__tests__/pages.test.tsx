@@ -1451,6 +1451,27 @@ describe('Frontend Page Flows', () => {
               attribution_pct_bps: 5000,
               source: 'resident_power_meter',
             },
+            {
+              entity_id: 'sensor.alice_optin_kwh',
+              domain: 'sensor',
+              purpose: 'Opt-in sub-meter attribution',
+              retention_policy: '90d',
+              opt_in_owner_resident_id: 'res_admin',
+              device_label: 'Study Plug',
+              resident_name: 'Alice Admin',
+              meter_kind: 'energy_kwh',
+              attribution_pct_bps: 10000,
+              source: 'privacy_submeter',
+            },
+            {
+              entity_id: 'person.alice',
+              domain: 'person',
+              purpose: 'Coarse HOME/AWAY presence',
+              retention_policy: 'ephemeral',
+              opt_in_owner_resident_id: 'res_admin',
+              resident_name: 'Alice Admin',
+              source: 'presence_opt_in',
+            },
             ...myMeters
               .filter((m) => Boolean(m.is_active))
               .map((m) => ({
@@ -1556,6 +1577,10 @@ describe('Frontend Page Flows', () => {
     expect(container.textContent).toContain('50%');
     expect(container.textContent).toContain('Energy (kWh/Wh)');
     expect(container.textContent).toContain('Personal device');
+    expect(container.textContent).toContain('Opt-in sensor');
+    expect(container.textContent).toContain('Presence');
+    expect(container.textContent).not.toContain('privacy_submeter');
+    expect(container.textContent).not.toContain('presence_opt_in');
 
     // Test offline HA discovery warning then manual add
     const discoverBtn = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -1720,6 +1745,18 @@ describe('Frontend Page Flows', () => {
           max_gap_hours: 0,
           source: 'room_submeter',
         },
+        {
+          entity_id: 'sensor.bob_study_kwh',
+          device_label: 'Study Desk Opt-in',
+          resident_id: 'res_bob',
+          resident_name: 'Bob Member',
+          meter_kind: 'energy_kwh',
+          attribution_pct_bps: 10000,
+          wh: 5000,
+          coverage_pct: 100,
+          max_gap_hours: 0,
+          source: 'privacy_submeter',
+        },
       ],
     };
 
@@ -1796,9 +1833,13 @@ describe('Frontend Page Flows', () => {
     expect(container.textContent).toContain('45.50 kWh');
     expect(container.textContent).toContain('Lounge Heater Power');
     expect(container.textContent).toContain('12.25 kWh');
-    expect(container.textContent).toContain('57.75 kWh');
+    expect(container.textContent).toContain('Study Desk Opt-in');
+    expect(container.textContent).toContain('5.00 kWh');
+    expect(container.textContent).toContain('62.75 kWh');
     expect(container.textContent).toContain('Personal device');
     expect(container.textContent).toContain('Room sub-meter');
+    expect(container.textContent).toContain('Opt-in sensor');
+    expect(container.textContent).not.toContain('privacy_submeter');
 
     // Switch to hybrid_supply_plus_usage -> checkbox appears
     await act(async () => {

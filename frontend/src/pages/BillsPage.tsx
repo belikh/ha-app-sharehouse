@@ -36,7 +36,7 @@ const METER_KIND_SHORT: Record<MeterKind, string> = {
 const TELEMETRY_SOURCE_LABELS: Record<string, string> = {
   resident_power_meter: 'Personal device',
   room_submeter: 'Room sub-meter',
-  privacy_opt_in: 'Opt-in sensor',
+  privacy_submeter: 'Opt-in sensor',
 };
 
 function formatBpsPercent(bps: number): string {
