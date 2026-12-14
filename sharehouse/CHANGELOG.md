@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0
+
+- Add per-person Home Assistant power-metered device attribution (`resident_power_meters` table, idempotent Alembic migration `0002_resident_power_meters`, upgrade-safe `DatabaseManager.bootstrap_schema()`, and SQLAlchemy 2.0 `autobegin` commit fix in `src/sharehouse/db/migrations/env.py`).
+- Support multiple energy (`Wh`/`kWh`/`MWh`/`MJ`/`GJ`) and power (`W`/`kW`/`MW`) sensors per resident with shared-device percentage attribution splits (`<= 100%` per active entity), reboot-resilient cumulative `sum` deltas with positive `change` fallback, hourly power `mean` integration, largest-remainder Wh conservation, and automatic deactivation on resident offboarding.
+- Add read-only live Home Assistant sensor discovery (`GET /api/v1/ha/power-meters` via `GET /core/api/states`), RBAC-enforced power-meter management (`GET/POST /api/v1/power-meters`, `PATCH/DELETE /api/v1/power-meters/{meter_id}`), and enriched active-sensor reporting in `GET /api/v1/privacy/sensors` (while keeping `PATCH /api/v1/privacy/me` strictly self-only).
+- Wire Home Assistant Recorder hourly telemetry directly into bill split previews and approvals (`POST /api/v1/bills/{bill_id}/split-preview` and `approve`) in the house timezone with coverage and gap guardrails, explicit deduplication across `resident_power_meters`, opt-in privacy sensors, and room sub-meter day-overlap fallback, plus detailed per-resident `submeter_breakdown` responses.
+- Add Settings, Privacy, and Bills UI flows for discovering and assigning Home Assistant power/energy sensors, reviewing transparency sensor attributions, and inspecting metered kWh splits and telemetry guardrail flags during bill review (backed by 20 Vitest tests).
+
 ## 1.1.0
 
 - Complete the remaining 10 interactive OpenAPI flows in the frontend UI (bringing production coverage to 132/144 paths): Condition Reports & Inspection Checklists with inline attachment uploads/viewer, `.ics` calendar subscription listing and revocation, inline room and vendor profile editing, and promoted shared transaction split inspection, backed by 17 Vitest flow tests.

@@ -1142,7 +1142,7 @@ def test_hacs_and_integration_manifests_translations_and_services() -> None:
     assert manifest["config_flow"] is True
     assert manifest["iot_class"] == "local_polling"
     assert manifest["requirements"] == []
-    assert manifest["version"] == "1.1.0"
+    assert manifest["version"] == "1.2.0"
     assert manifest["codeowners"] == ["@belikh"]
 
     # Hassfest key ordering: domain, name, then alphabetical
