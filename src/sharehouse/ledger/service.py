@@ -354,6 +354,8 @@ class LedgerService:
         override_memo: str | None = None,
         participant_resident_ids: list[str] | None = None,
         submeter_wh_by_resident: dict[str, int] | None = None,
+        submeter_coverage_pct: float | None = None,
+        submeter_max_gap_hours: float | None = None,
         in_existing_transaction: bool = False,
     ) -> str:
         """Approve a DRAFT/NEEDS_REVIEW bill, persist bill_splits, and seal double-entry journal."""
@@ -449,6 +451,8 @@ class LedgerService:
                 line_item_assignments=line_item_assignments,
                 participant_resident_ids=participant_resident_ids,
                 submeter_wh_by_resident=submeter_wh_by_resident,
+                submeter_coverage_pct=submeter_coverage_pct,
+                submeter_max_gap_hours=submeter_max_gap_hours,
                 fx_numerator=eff_fx_num,
                 fx_denominator=eff_fx_den,
                 fx_fee_cents=eff_fx_fee,
@@ -959,6 +963,9 @@ class LedgerService:
         fx_denominator: int | None = None,
         fx_source: str | None = None,
         fx_fee_cents: int | None = None,
+        submeter_wh_by_resident: dict[str, int] | None = None,
+        submeter_coverage_pct: float | None = None,
+        submeter_max_gap_hours: float | None = None,
         in_existing_transaction: bool = False,
     ) -> tuple[str, str]:
         """Atomically reverse old_bill_id, void it (VOIDED_AMENDED), and post replacement new_bill_id."""
@@ -1037,6 +1044,9 @@ class LedgerService:
                 fx_denominator=fx_denominator,
                 fx_source=fx_source,
                 fx_fee_cents=fx_fee_cents,
+                submeter_wh_by_resident=submeter_wh_by_resident,
+                submeter_coverage_pct=submeter_coverage_pct,
+                submeter_max_gap_hours=submeter_max_gap_hours,
                 override_memo=memo,
                 in_existing_transaction=True,
             )

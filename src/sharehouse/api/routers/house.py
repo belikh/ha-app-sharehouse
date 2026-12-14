@@ -4,23 +4,28 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import sqlite3
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from sharehouse.api.deps import (
     ApiError,
     get_audit_logger,
     get_db_conn,
+    get_service_registry,
     require_admin,
     require_any_resident,
+    require_member_or_admin,
 )
+from sharehouse.contracts import ServiceRegistry
 from sharehouse.db.engine import begin_immediate
+from sharehouse.ha.submeter import MeterKind, infer_meter_kind, is_power_meter_state
 from sharehouse.schemas.common import (
     NonNegativeStrictInt64,
     RetentionWindow,
@@ -160,6 +165,79 @@ class ResidentPrivacySettingsUpdateDTO(BaseModel):
     ha_person_entity_id: str | None = None
     submeter_attribution_opt_in: bool | None = None
     ha_submeter_entity_ids: list[str] | None = None
+
+
+_HA_ENTITY_ID_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+
+
+class HaPowerMeterAttributionSummaryDTO(BaseModel):
+    meter_id: str
+    resident_id: str
+    resident_name: str
+    attribution_pct_bps: int
+
+
+class HaPowerMeterCandidateDTO(BaseModel):
+    entity_id: str
+    friendly_name: str
+    device_class: str | None = None
+    state_class: str | None = None
+    unit_of_measurement: str | None = None
+    current_state: str | None = None
+    suggested_meter_kind: MeterKind
+    already_attributed_to: list[HaPowerMeterAttributionSummaryDTO] = Field(default_factory=list)
+
+
+class HaPowerMetersDiscoveryResponseDTO(BaseModel):
+    available: bool
+    reason: str | None = None
+    entities: list[HaPowerMeterCandidateDTO] = Field(default_factory=list)
+
+
+class ResidentPowerMeterDTO(BaseModel):
+    id: str
+    resident_id: str
+    resident_name: str
+    ha_entity_id: str
+    device_label: str
+    meter_kind: MeterKind
+    unit_of_measurement: str | None = None
+    attribution_pct_bps: int
+    is_active: bool
+    created_by_resident_id: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class ResidentPowerMeterListResponseDTO(BaseModel):
+    items: list[ResidentPowerMeterDTO]
+
+
+class ResidentPowerMeterCreateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    resident_id: str | None = None
+    ha_entity_id: str = Field(min_length=3, max_length=200)
+    device_label: str = Field(min_length=1, max_length=160)
+    meter_kind: MeterKind = "energy_kwh"
+    unit_of_measurement: str | None = Field(default=None, max_length=32)
+    attribution_pct_bps: StrictInt = Field(default=10000, ge=1, le=10000)
+
+
+class ResidentPowerMeterUpdateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    resident_id: str | None = None
+    device_label: str | None = Field(default=None, min_length=1, max_length=160)
+    meter_kind: MeterKind | None = None
+    unit_of_measurement: str | None = Field(default=None, max_length=32)
+    attribution_pct_bps: StrictInt | None = Field(default=None, ge=1, le=10000)
+    is_active: bool | None = None
+
+
+class ResidentPowerMeterDeleteResponseDTO(BaseModel):
+    deleted: bool
+    id: str
 
 
 def _row_to_house_dto(row: sqlite3.Row, *, role: str) -> HouseSettingsDTO:
@@ -418,12 +496,494 @@ def update_room(
         return _row_to_room_dto(updated)
 
 
+def _row_to_power_meter_dto(row: sqlite3.Row) -> ResidentPowerMeterDTO:
+    kind: Literal["energy_kwh", "power_w"] = (
+        "power_w" if str(row["meter_kind"]) == "power_w" else "energy_kwh"
+    )
+    return ResidentPowerMeterDTO(
+        id=str(row["id"]),
+        resident_id=str(row["resident_id"]),
+        resident_name=str(row["resident_name"]),
+        ha_entity_id=str(row["ha_entity_id"]),
+        device_label=str(row["device_label"]),
+        meter_kind=kind,
+        unit_of_measurement=row["unit_of_measurement"],
+        attribution_pct_bps=int(row["attribution_pct_bps"]),
+        is_active=bool(int(row["is_active"])),
+        created_by_resident_id=row["created_by_resident_id"],
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+    )
+
+
+def _load_power_meter_dto(conn: sqlite3.Connection, meter_id: str) -> ResidentPowerMeterDTO:
+    row = conn.execute(
+        """
+        SELECT m.*, r.display_name AS resident_name
+        FROM resident_power_meters m
+        JOIN residents r ON r.id = m.resident_id
+        WHERE m.id = ? AND m.house_id = 'default';
+        """,
+        (meter_id,),
+    ).fetchone()
+    if row is None:
+        raise ApiError(404, "power_meter_not_found", f"Power meter {meter_id!r} not found")
+    return _row_to_power_meter_dto(row)
+
+
+def _normalise_ha_entity_id(raw: str) -> str:
+    normalised = raw.strip().lower()
+    if not _HA_ENTITY_ID_RE.fullmatch(normalised):
+        raise ApiError(
+            422,
+            "invalid_ha_entity_id",
+            "ha_entity_id must match '<domain>.<object_id>' using lowercase letters, digits, and underscores",
+        )
+    return normalised
+
+
+def _validate_target_resident_for_meter(conn: sqlite3.Connection, resident_id: str) -> None:
+    row = conn.execute(
+        "SELECT id, role, is_active FROM residents WHERE id = ? AND house_id = 'default';",
+        (resident_id,),
+    ).fetchone()
+    if row is None:
+        raise ApiError(404, "resident_not_found", f"Resident {resident_id!r} not found")
+    if int(row["is_active"]) != 1 or str(row["role"]) not in {"admin", "member"}:
+        raise ApiError(
+            422,
+            "invalid_target_resident",
+            "Power meters may only be attributed to active admin or member residents",
+        )
+
+
+@router.get("/api/v1/ha/power-meters", response_model=HaPowerMetersDiscoveryResponseDTO)
+async def discover_ha_power_meters(
+    _identity: CallerIdentity = Depends(require_member_or_admin),
+    conn: sqlite3.Connection = Depends(get_db_conn),
+    registry: ServiceRegistry = Depends(get_service_registry),
+) -> HaPowerMetersDiscoveryResponseDTO:
+    """Read-only Home Assistant energy/power sensor discovery (GET /core/api/states)."""
+    core_client = registry.extra.get("core_client")
+    if core_client is None:
+        return HaPowerMetersDiscoveryResponseDTO(
+            available=False,
+            reason="Home Assistant Core client is not configured",
+            entities=[],
+        )
+
+    try:
+        states = await core_client.list_states()
+    except Exception as exc:
+        return HaPowerMetersDiscoveryResponseDTO(
+            available=False,
+            reason=f"Unable to reach Home Assistant Core: {exc}",
+            entities=[],
+        )
+
+    if states is None:
+        return HaPowerMetersDiscoveryResponseDTO(
+            available=False,
+            reason="Home Assistant Core credentials are not configured",
+            entities=[],
+        )
+
+    attr_rows = conn.execute(
+        """
+        SELECT m.id AS meter_id, m.resident_id, r.display_name AS resident_name,
+               m.ha_entity_id, m.attribution_pct_bps
+        FROM resident_power_meters m
+        JOIN residents r ON r.id = m.resident_id
+        WHERE m.house_id = 'default' AND m.is_active = 1
+        ORDER BY r.display_name ASC, m.id ASC;
+        """
+    ).fetchall()
+    attributions_by_entity: dict[str, list[HaPowerMeterAttributionSummaryDTO]] = {}
+    for ar in attr_rows:
+        ent_key = str(ar["ha_entity_id"]).strip().lower()
+        attributions_by_entity.setdefault(ent_key, []).append(
+            HaPowerMeterAttributionSummaryDTO(
+                meter_id=str(ar["meter_id"]),
+                resident_id=str(ar["resident_id"]),
+                resident_name=str(ar["resident_name"]),
+                attribution_pct_bps=int(ar["attribution_pct_bps"]),
+            )
+        )
+
+    candidates: list[HaPowerMeterCandidateDTO] = []
+    for st in states:
+        if not is_power_meter_state(st):
+            continue
+        ent_id = str(st.get("entity_id") or "").strip().lower()
+        attrs = st.get("attributes") if isinstance(st.get("attributes"), dict) else {}
+        raw_friendly = attrs.get("friendly_name")
+        friendly_name = str(raw_friendly).strip() if raw_friendly else ent_id
+        device_class = str(attrs["device_class"]) if attrs.get("device_class") is not None else None
+        state_class = str(attrs["state_class"]) if attrs.get("state_class") is not None else None
+        unit = (
+            str(attrs["unit_of_measurement"])
+            if attrs.get("unit_of_measurement") is not None
+            else None
+        )
+        current_state = str(st["state"]) if st.get("state") is not None else None
+        candidates.append(
+            HaPowerMeterCandidateDTO(
+                entity_id=ent_id,
+                friendly_name=friendly_name,
+                device_class=device_class,
+                state_class=state_class,
+                unit_of_measurement=unit,
+                current_state=current_state,
+                suggested_meter_kind=infer_meter_kind(device_class, unit),
+                already_attributed_to=attributions_by_entity.get(ent_id, []),
+            )
+        )
+
+    candidates.sort(key=lambda c: (c.friendly_name.lower(), c.entity_id))
+    return HaPowerMetersDiscoveryResponseDTO(available=True, reason=None, entities=candidates)
+
+
+@router.get("/api/v1/power-meters", response_model=ResidentPowerMeterListResponseDTO)
+def list_resident_power_meters(
+    resident_id: str | None = Query(default=None),
+    include_inactive: bool = Query(default=False),
+    _identity: CallerIdentity = Depends(require_member_or_admin),
+    conn: sqlite3.Connection = Depends(get_db_conn),
+) -> ResidentPowerMeterListResponseDTO:
+    clauses = ["m.house_id = 'default'"]
+    params: list[Any] = []
+    if resident_id is not None:
+        clauses.append("m.resident_id = ?")
+        params.append(resident_id)
+    if not include_inactive:
+        clauses.append("m.is_active = 1")
+    where_sql = " AND ".join(clauses)
+    rows = conn.execute(
+        f"""
+        SELECT m.*, r.display_name AS resident_name
+        FROM resident_power_meters m
+        JOIN residents r ON r.id = m.resident_id
+        WHERE {where_sql}
+        ORDER BY r.display_name ASC, m.device_label ASC, m.ha_entity_id ASC;
+        """,
+        tuple(params),
+    ).fetchall()
+    return ResidentPowerMeterListResponseDTO(items=[_row_to_power_meter_dto(r) for r in rows])
+
+
+@router.post("/api/v1/power-meters", response_model=ResidentPowerMeterDTO, status_code=201)
+def create_resident_power_meter(
+    body: ResidentPowerMeterCreateDTO,
+    identity: CallerIdentity = Depends(require_member_or_admin),
+    conn: sqlite3.Connection = Depends(get_db_conn),
+    audit: AuditLogger = Depends(get_audit_logger),
+) -> ResidentPowerMeterDTO:
+    target_resident_id = body.resident_id or identity.resident_id
+    if identity.role != "admin" and target_resident_id != identity.resident_id:
+        raise ApiError(
+            403,
+            "forbidden_role",
+            "Members may only attribute power-metered devices to themselves",
+        )
+
+    ha_entity_id = _normalise_ha_entity_id(body.ha_entity_id)
+    device_label = body.device_label.strip()
+    if not device_label:
+        raise ApiError(422, "invalid_device_label", "device_label must not be blank")
+    unit = body.unit_of_measurement.strip() if body.unit_of_measurement is not None else None
+    if unit == "":
+        unit = None
+
+    meter_id = f"pm_{uuid.uuid4().hex[:16]}"
+    now_iso = _utc_now_iso()
+    with begin_immediate(conn):
+        _validate_target_resident_for_meter(conn, target_resident_id)
+
+        dup = conn.execute(
+            """
+            SELECT id FROM resident_power_meters
+            WHERE house_id = 'default' AND resident_id = ? AND ha_entity_id = ?;
+            """,
+            (target_resident_id, ha_entity_id),
+        ).fetchone()
+        if dup is not None:
+            raise ApiError(
+                409,
+                "duplicate_power_meter",
+                f"Power meter {ha_entity_id!r} is already attributed to this resident",
+            )
+
+        sum_row = conn.execute(
+            """
+            SELECT COALESCE(SUM(attribution_pct_bps), 0) AS total_bps
+            FROM resident_power_meters
+            WHERE house_id = 'default' AND ha_entity_id = ? AND is_active = 1;
+            """,
+            (ha_entity_id,),
+        ).fetchone()
+        existing_bps = int(sum_row["total_bps"]) if sum_row is not None else 0
+        if existing_bps + body.attribution_pct_bps > 10000:
+            raise ApiError(
+                422,
+                "attribution_exceeds_100_percent",
+                (
+                    f"Total active attribution for {ha_entity_id!r} would exceed 100% "
+                    f"({existing_bps + body.attribution_pct_bps} bps > 10000 bps)"
+                ),
+            )
+
+        conn.execute(
+            """
+            INSERT INTO resident_power_meters (
+                id, house_id, resident_id, ha_entity_id, device_label,
+                meter_kind, unit_of_measurement, attribution_pct_bps,
+                is_active, created_by_resident_id, created_at, updated_at
+            ) VALUES (?, 'default', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?);
+            """,
+            (
+                meter_id,
+                target_resident_id,
+                ha_entity_id,
+                device_label,
+                body.meter_kind,
+                unit,
+                body.attribution_pct_bps,
+                identity.resident_id,
+                now_iso,
+                now_iso,
+            ),
+        )
+        with contextlib.suppress(VaultLockedError):
+            audit.log_event(
+                conn,
+                actor_ha_user_id=identity.ha_user_id,
+                actor_resident_id=identity.resident_id,
+                actor_display_name=identity.display_name,
+                auth_channel=identity.auth_channel,
+                action="power_meter.created",
+                entity_type="resident_power_meter",
+                entity_id=meter_id,
+                diff={
+                    "resident_id": target_resident_id,
+                    "ha_entity_id": ha_entity_id,
+                    "device_label": device_label,
+                    "meter_kind": body.meter_kind,
+                    "unit_of_measurement": unit,
+                    "attribution_pct_bps": body.attribution_pct_bps,
+                },
+                in_existing_transaction=True,
+            )
+        return _load_power_meter_dto(conn, meter_id)
+
+
+@router.patch("/api/v1/power-meters/{meter_id}", response_model=ResidentPowerMeterDTO)
+def update_resident_power_meter(
+    meter_id: str,
+    body: ResidentPowerMeterUpdateDTO,
+    identity: CallerIdentity = Depends(require_member_or_admin),
+    conn: sqlite3.Connection = Depends(get_db_conn),
+    audit: AuditLogger = Depends(get_audit_logger),
+) -> ResidentPowerMeterDTO:
+    updates = body.model_dump(exclude_unset=True)
+    now_iso = _utc_now_iso()
+    with begin_immediate(conn):
+        cur = conn.execute(
+            "SELECT * FROM resident_power_meters WHERE id = ? AND house_id = 'default';",
+            (meter_id,),
+        ).fetchone()
+        if cur is None:
+            raise ApiError(404, "power_meter_not_found", f"Power meter {meter_id!r} not found")
+
+        cur_resident_id = str(cur["resident_id"])
+        if identity.role != "admin":
+            if cur_resident_id != identity.resident_id:
+                raise ApiError(
+                    403,
+                    "forbidden_role",
+                    "Members may only modify their own power-metered devices",
+                )
+            if "resident_id" in updates and updates["resident_id"] != identity.resident_id:
+                raise ApiError(
+                    403,
+                    "forbidden_role",
+                    "Members cannot reassign a power-metered device to another resident",
+                )
+
+        if "resident_id" in updates:
+            if updates["resident_id"] is None:
+                raise ApiError(422, "invalid_target_resident", "resident_id cannot be null")
+            new_resident_id = str(updates["resident_id"])
+            if new_resident_id != cur_resident_id:
+                _validate_target_resident_for_meter(conn, new_resident_id)
+                dup = conn.execute(
+                    """
+                    SELECT id FROM resident_power_meters
+                    WHERE house_id = 'default' AND resident_id = ? AND ha_entity_id = ? AND id != ?;
+                    """,
+                    (new_resident_id, str(cur["ha_entity_id"]), meter_id),
+                ).fetchone()
+                if dup is not None:
+                    raise ApiError(
+                        409,
+                        "duplicate_power_meter",
+                        f"Power meter {cur['ha_entity_id']!r} is already attributed to this resident",
+                    )
+
+        if "device_label" in updates:
+            if updates["device_label"] is None or not str(updates["device_label"]).strip():
+                raise ApiError(422, "invalid_device_label", "device_label must not be blank")
+            updates["device_label"] = str(updates["device_label"]).strip()
+
+        if "meter_kind" in updates and updates["meter_kind"] is None:
+            raise ApiError(422, "invalid_meter_kind", "meter_kind cannot be null")
+        if "attribution_pct_bps" in updates and updates["attribution_pct_bps"] is None:
+            raise ApiError(422, "invalid_attribution_pct", "attribution_pct_bps cannot be null")
+        if "is_active" in updates and updates["is_active"] is None:
+            raise ApiError(422, "invalid_is_active", "is_active cannot be null")
+
+        if "unit_of_measurement" in updates and updates["unit_of_measurement"] is not None:
+            stripped_unit = str(updates["unit_of_measurement"]).strip()
+            updates["unit_of_measurement"] = stripped_unit or None
+
+        eff_bps = (
+            int(updates["attribution_pct_bps"])
+            if "attribution_pct_bps" in updates
+            else int(cur["attribution_pct_bps"])
+        )
+        eff_active = (
+            (1 if updates["is_active"] else 0) if "is_active" in updates else int(cur["is_active"])
+        )
+        if eff_active == 1:
+            sum_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(attribution_pct_bps), 0) AS other_bps
+                FROM resident_power_meters
+                WHERE house_id = 'default' AND ha_entity_id = ? AND is_active = 1 AND id != ?;
+                """,
+                (str(cur["ha_entity_id"]), meter_id),
+            ).fetchone()
+            other_bps = int(sum_row["other_bps"]) if sum_row is not None else 0
+            if other_bps + eff_bps > 10000:
+                raise ApiError(
+                    422,
+                    "attribution_exceeds_100_percent",
+                    (
+                        f"Total active attribution for {cur['ha_entity_id']!r} would exceed 100% "
+                        f"({other_bps + eff_bps} bps > 10000 bps)"
+                    ),
+                )
+
+        if updates:
+            set_clauses = ["updated_at = ?"]
+            params: list[Any] = [now_iso]
+            for key, val in updates.items():
+                set_clauses.append(f"{key} = ?")
+                params.append((1 if val else 0) if isinstance(val, bool) else val)
+            params.append(meter_id)
+            conn.execute(
+                f"UPDATE resident_power_meters SET {', '.join(set_clauses)} WHERE id = ?;",
+                tuple(params),
+            )
+            with contextlib.suppress(VaultLockedError):
+                audit.log_event(
+                    conn,
+                    actor_ha_user_id=identity.ha_user_id,
+                    actor_resident_id=identity.resident_id,
+                    actor_display_name=identity.display_name,
+                    auth_channel=identity.auth_channel,
+                    action="power_meter.updated",
+                    entity_type="resident_power_meter",
+                    entity_id=meter_id,
+                    diff=updates,
+                    in_existing_transaction=True,
+                )
+
+        return _load_power_meter_dto(conn, meter_id)
+
+
+@router.delete(
+    "/api/v1/power-meters/{meter_id}",
+    response_model=ResidentPowerMeterDeleteResponseDTO,
+)
+def delete_resident_power_meter(
+    meter_id: str,
+    identity: CallerIdentity = Depends(require_member_or_admin),
+    conn: sqlite3.Connection = Depends(get_db_conn),
+    audit: AuditLogger = Depends(get_audit_logger),
+) -> ResidentPowerMeterDeleteResponseDTO:
+    with begin_immediate(conn):
+        cur = conn.execute(
+            "SELECT * FROM resident_power_meters WHERE id = ? AND house_id = 'default';",
+            (meter_id,),
+        ).fetchone()
+        if cur is None:
+            raise ApiError(404, "power_meter_not_found", f"Power meter {meter_id!r} not found")
+        if identity.role != "admin" and str(cur["resident_id"]) != identity.resident_id:
+            raise ApiError(
+                403,
+                "forbidden_role",
+                "Members may only delete their own power-metered devices",
+            )
+        conn.execute("DELETE FROM resident_power_meters WHERE id = ?;", (meter_id,))
+        with contextlib.suppress(VaultLockedError):
+            audit.log_event(
+                conn,
+                actor_ha_user_id=identity.ha_user_id,
+                actor_resident_id=identity.resident_id,
+                actor_display_name=identity.display_name,
+                auth_channel=identity.auth_channel,
+                action="power_meter.deleted",
+                entity_type="resident_power_meter",
+                entity_id=meter_id,
+                diff={
+                    "resident_id": str(cur["resident_id"]),
+                    "ha_entity_id": str(cur["ha_entity_id"]),
+                    "device_label": str(cur["device_label"]),
+                },
+                in_existing_transaction=True,
+            )
+    return ResidentPowerMeterDeleteResponseDTO(deleted=True, id=meter_id)
+
+
 @router.get("/api/v1/privacy/sensors")
 def get_sensor_transparency_ledger(
     _identity: CallerIdentity = Depends(require_any_resident),
     conn: sqlite3.Connection = Depends(get_db_conn),
 ) -> dict[str, Any]:
     bindings: list[dict[str, Any]] = []
+    seen_resident_entities: set[tuple[str, str]] = set()
+
+    pm_rows = conn.execute(
+        """
+        SELECT m.resident_id, r.display_name AS resident_name, m.ha_entity_id,
+               m.device_label, m.meter_kind, m.attribution_pct_bps
+        FROM resident_power_meters m
+        JOIN residents r ON r.id = m.resident_id
+        WHERE m.house_id = 'default' AND m.is_active = 1 AND r.is_active = 1
+        ORDER BY r.display_name ASC, m.device_label ASC, m.ha_entity_id ASC;
+        """
+    ).fetchall()
+    for pm in pm_rows:
+        ent = str(pm["ha_entity_id"])
+        rid = str(pm["resident_id"])
+        seen_resident_entities.add((rid, ent.strip().lower()))
+        bps = int(pm["attribution_pct_bps"])
+        pct_str = f"{bps / 100:.2f}".rstrip("0").rstrip(".")
+        kind_desc = "energy (kWh)" if str(pm["meter_kind"]) == "energy_kwh" else "power (W)"
+        bindings.append(
+            {
+                "entity_id": ent,
+                "domain": ent.split(".", 1)[0] if "." in ent else "sensor",
+                "purpose": f"Per-person {kind_desc} attribution for {pm['device_label']} ({pct_str}%)",
+                "retention_policy": "billing_period_kwh_delta_only",
+                "opt_in_owner_resident_id": rid,
+                "device_label": str(pm["device_label"]),
+                "resident_name": str(pm["resident_name"]),
+                "meter_kind": str(pm["meter_kind"]),
+                "attribution_pct_bps": bps,
+                "source": "resident_power_meter",
+            }
+        )
 
     room_rows = conn.execute(
         """
@@ -441,18 +1001,27 @@ def get_sensor_transparency_ledger(
                 "purpose": f"Shared room sub-meter attribution for {rr['name']}",
                 "retention_policy": "billing_period_kwh_delta_only",
                 "opt_in_owner_resident_id": None,
+                "device_label": f"{rr['name']} sub-meter",
+                "resident_name": None,
+                "meter_kind": "energy_kwh",
+                "attribution_pct_bps": 10000,
+                "source": "room_submeter",
             }
         )
 
     priv_rows = conn.execute(
         """
-        SELECT resident_id, presence_away_opt_in, ha_person_entity_id,
-               submeter_attribution_opt_in, ha_submeter_entity_ids_json
-        FROM resident_privacy_settings;
+        SELECT rps.resident_id, r.display_name AS resident_name,
+               rps.presence_away_opt_in, rps.ha_person_entity_id,
+               rps.submeter_attribution_opt_in, rps.ha_submeter_entity_ids_json
+        FROM resident_privacy_settings rps
+        JOIN residents r ON r.id = rps.resident_id
+        WHERE r.house_id = 'default';
         """
     ).fetchall()
     for pr in priv_rows:
         rid = str(pr["resident_id"])
+        rname = str(pr["resident_name"])
         if int(pr["presence_away_opt_in"]) == 1 and pr["ha_person_entity_id"]:
             ent = str(pr["ha_person_entity_id"])
             bindings.append(
@@ -462,18 +1031,30 @@ def get_sensor_transparency_ledger(
                     "purpose": "Coarse HOME/AWAY status for usage-only away-mode prompts",
                     "retention_policy": "coarse_home_away_only_no_gps",
                     "opt_in_owner_resident_id": rid,
+                    "resident_name": rname,
+                    "source": "presence_opt_in",
                 }
             )
         if int(pr["submeter_attribution_opt_in"]) == 1:
             sub_list = json.loads(str(pr["ha_submeter_entity_ids_json"] or "[]"))
-            for ent in sub_list:
+            for raw_ent in sub_list:
+                ent = str(raw_ent)
+                dedup_key = (rid, ent.strip().lower())
+                if dedup_key in seen_resident_entities:
+                    continue
+                seen_resident_entities.add(dedup_key)
                 bindings.append(
                     {
-                        "entity_id": str(ent),
-                        "domain": str(ent).split(".", 1)[0] if "." in str(ent) else "sensor",
+                        "entity_id": ent,
+                        "domain": ent.split(".", 1)[0] if "." in ent else "sensor",
                         "purpose": "Opt-in personal circuit/smart-plug kWh attribution",
                         "retention_policy": "billing_period_kwh_delta_only",
                         "opt_in_owner_resident_id": rid,
+                        "device_label": ent,
+                        "resident_name": rname,
+                        "meter_kind": "energy_kwh",
+                        "attribution_pct_bps": 10000,
+                        "source": "privacy_submeter",
                     }
                 )
 

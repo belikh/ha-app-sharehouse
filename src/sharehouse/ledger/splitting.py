@@ -886,15 +886,27 @@ def _allocate_submeter(
     as_usage: bool,
 ) -> tuple[list[ComputedShare], list[str]]:
     flags: list[str] = []
-    # Respect opt-in submeter_attribution_opt_in
+    # Include opted-in residents, residents with active resident_power_meters, and room sub-meter occupants
     opted_in_rows = conn.execute(
         """
         SELECT r.id
         FROM residents r
         JOIN resident_privacy_settings rps ON rps.resident_id = r.id
-        WHERE r.house_id = ? AND rps.submeter_attribution_opt_in = 1;
+        WHERE r.house_id = ? AND rps.submeter_attribution_opt_in = 1
+        UNION
+        SELECT DISTINCT m.resident_id AS id
+        FROM resident_power_meters m
+        JOIN residents r ON r.id = m.resident_id
+        WHERE m.house_id = ? AND m.is_active = 1 AND r.is_active = 1
+        UNION
+        SELECT DISTINCT o.resident_id AS id
+        FROM occupancies o
+        JOIN rooms rm ON rm.id = o.room_id
+        JOIN residents r ON r.id = o.resident_id
+        WHERE rm.house_id = ? AND rm.is_active = 1 AND rm.ha_submeter_entity_id IS NOT NULL
+          AND r.role != 'guest';
         """,
-        (house_id,),
+        (house_id, house_id, house_id),
     ).fetchall()
     opted_in = {str(r["id"]) for r in opted_in_rows}
     filtered_sub_wh = {
@@ -914,8 +926,15 @@ def _allocate_submeter(
 
     bill_total_wh = 0
     if bill_usage_qty is not None and float(bill_usage_qty) > 0:
-        if bill_usage_unit == "kWh":
-            bill_total_wh = round(float(bill_usage_qty) * 1000)
+        unit_lower = (bill_usage_unit or "kWh").strip().lower()
+        if unit_lower == "wh":
+            bill_total_wh = round(float(bill_usage_qty))
+        elif unit_lower == "mwh":
+            bill_total_wh = round(float(bill_usage_qty) * 1_000_000)
+        elif unit_lower == "mj":
+            bill_total_wh = round(float(bill_usage_qty) * 1_000_000 / 3600)
+        elif unit_lower == "gj":
+            bill_total_wh = round(float(bill_usage_qty) * 1_000_000_000 / 3600)
         else:
             bill_total_wh = round(float(bill_usage_qty) * 1000)
 

@@ -213,6 +213,15 @@ class HaCoreClient:
         result = resp.get("result")
         return list(result) if isinstance(result, list) else []
 
+    async def list_states(self) -> list[dict[str, Any]] | None:
+        """Read-only GET /core/api/states (never POST)."""
+        res = await self.request_rest("GET", "/core/api/states")
+        if res is None:
+            return None
+        if isinstance(res, list):
+            return [dict(item) for item in res if isinstance(item, dict)]
+        return []
+
     async def get_entity_state(self, entity_id: str) -> dict[str, Any] | None:
         """Read-only GET /core/api/states/{entity_id} (never POST)."""
         res = await self.request_rest("GET", f"/core/api/states/{entity_id}")

@@ -56,7 +56,7 @@ def test_db_mandatory_pragmas_and_schema_bootstrap(tmp_path) -> None:
         tables = conn.execute(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
         ).fetchone()[0]
-        assert tables == 57
+        assert tables == 58
         coa = conn.execute("SELECT COUNT(*) FROM accounts;").fetchone()[0]
         assert coa == 28
         triggers = conn.execute(

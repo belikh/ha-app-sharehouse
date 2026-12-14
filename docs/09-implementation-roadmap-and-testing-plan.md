@@ -145,7 +145,7 @@ ShareHouse defines two GitHub Actions workflows — `.github/workflows/ci.yml` (
 4. **Canonical Specification, License & Zero-Placeholder Gates**:
    - Validate [`specs/bill-extraction.schema.json`](../specs/bill-extraction.schema.json) and [`specs/bank-transaction-event.schema.json`](../specs/bank-transaction-event.schema.json) against JSON Schema Draft 2020-12 with strict RFC 3339 `date-time`, `date`, and `uuid` format checkers.
    - Parse [`specs/openapi.yaml`](../specs/openapi.yaml) via `PyYAML`, assert OpenAPI `3.1.0`, zero broken `$ref`s, dual-auth schemes, and integer `int64` on all `*_cents` fields.
-   - Execute [`specs/schema.sql`](../specs/schema.sql) live in Python `sqlite3` (`:memory:` and WAL on-disk), verifying `PRAGMA recursive_triggers = ON`, all 57 tables, 28 CoA rows, and 29 triggers.
+   - Execute [`specs/schema.sql`](../specs/schema.sql) live in Python `sqlite3` (`:memory:` and WAL on-disk), verifying `PRAGMA recursive_triggers = ON`, all 58 tables, 28 CoA rows, and 29 triggers.
    - **Permissive License & Exclusion Gate**: Verify `pip-licenses` / SBOM contains zero AGPL-3.0 packages (explicitly forbidding `PyMuPDF` / `fitz`, `docling`, and `paddlepaddle`).
    - **Zero-Placeholder CI Quality Gate**: Automated lint check forbids `TODO`, `TBD`, `FIXME`, and `lorem ipsum` markers across deliverables:
      ```bash

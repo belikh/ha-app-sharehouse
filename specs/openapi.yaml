@@ -739,6 +739,152 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/v1/ha/power-meters:
+    get:
+      tags: [House]
+      operationId: discoverHaPowerMeters
+      summary: Discover Home Assistant energy and power meter sensors (read-only)
+      description: >-
+        Allowed roles — admin, member. Calls read-only GET /core/api/states
+        (never POST /core/api/states/*) and filters sensor.* entities with
+        device_class energy/power or matching energy/power units, annotated
+        with current resident attributions. Gracefully returns available: false
+        when Home Assistant Core is unreachable or unconfigured.
+      security:
+        - IngressHeaderAuth: []
+        - PortalCookieAuth: []
+      responses:
+        "200":
+          description: Discovered Home Assistant energy/power sensor candidates.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HaPowerMetersDiscoveryResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/power-meters:
+    get:
+      tags: [House]
+      operationId: listResidentPowerMeters
+      summary: List per-person attributed Home Assistant power/energy meters
+      description: Allowed roles — admin, member. Supports optional resident_id and include_inactive filters.
+      security:
+        - IngressHeaderAuth: []
+        - PortalCookieAuth: []
+      parameters:
+        - name: resident_id
+          in: query
+          required: false
+          schema: { type: string }
+        - name: include_inactive
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Attributed power-metered devices.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResidentPowerMeterListResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [House]
+      operationId: createResidentPowerMeter
+      summary: Attribute a Home Assistant power or energy sensor to a resident
+      description: >-
+        Allowed roles — admin (any active admin/member resident), member
+        (self-only). Enforces unique (house_id, resident_id, ha_entity_id) and
+        SUM(active attribution_pct_bps) <= 10000 per ha_entity_id.
+      security:
+        - IngressHeaderAuth: []
+        - PortalCookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResidentPowerMeterCreate"
+      responses:
+        "201":
+          description: Power meter attribution created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResidentPowerMeter"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /api/v1/power-meters/{meter_id}:
+    patch:
+      tags: [House]
+      operationId: updateResidentPowerMeter
+      summary: Update or reassign a per-person power meter attribution
+      description: >-
+        Allowed roles — admin (any meter, including resident reassignment),
+        member (own meter only; cannot reassign resident_id).
+      security:
+        - IngressHeaderAuth: []
+        - PortalCookieAuth: []
+      parameters:
+        - name: meter_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResidentPowerMeterUpdate"
+      responses:
+        "200":
+          description: Power meter attribution updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResidentPowerMeter"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+    delete:
+      tags: [House]
+      operationId: deleteResidentPowerMeter
+      summary: Remove a per-person power meter attribution
+      description: Allowed roles — admin (any meter), member (own meter only).
+      security:
+        - IngressHeaderAuth: []
+        - PortalCookieAuth: []
+      parameters:
+        - name: meter_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Power meter attribution deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResidentPowerMeterDeleteResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/v1/residents:
     get:
       tags: [Residents]
@@ -6293,6 +6439,150 @@ components:
               purpose: { type: string }
               retention_policy: { type: string }
               opt_in_owner_resident_id: { type: ["string", "null"] }
+              device_label: { type: ["string", "null"] }
+              resident_name: { type: ["string", "null"] }
+              meter_kind:
+                oneOf:
+                  - $ref: "#/components/schemas/MeterKind"
+                  - type: "null"
+              attribution_pct_bps: { type: ["integer", "null"], minimum: 1, maximum: 10000 }
+              source: { type: ["string", "null"] }
+
+    MeterKind:
+      type: string
+      enum: [energy_kwh, power_w]
+
+    HaPowerMeterAttributionSummary:
+      type: object
+      required: [meter_id, resident_id, resident_name, attribution_pct_bps]
+      properties:
+        meter_id: { type: string }
+        resident_id: { type: string }
+        resident_name: { type: string }
+        attribution_pct_bps: { type: integer, minimum: 1, maximum: 10000 }
+
+    HaPowerMeterCandidate:
+      type: object
+      required: [entity_id, friendly_name, suggested_meter_kind, already_attributed_to]
+      properties:
+        entity_id: { type: string }
+        friendly_name: { type: string }
+        device_class: { type: ["string", "null"] }
+        state_class: { type: ["string", "null"] }
+        unit_of_measurement: { type: ["string", "null"] }
+        current_state: { type: ["string", "null"] }
+        suggested_meter_kind:
+          $ref: "#/components/schemas/MeterKind"
+        already_attributed_to:
+          type: array
+          items:
+            $ref: "#/components/schemas/HaPowerMeterAttributionSummary"
+
+    HaPowerMetersDiscoveryResponse:
+      type: object
+      required: [available, reason, entities]
+      properties:
+        available: { type: boolean }
+        reason: { type: ["string", "null"] }
+        entities:
+          type: array
+          items:
+            $ref: "#/components/schemas/HaPowerMeterCandidate"
+
+    ResidentPowerMeter:
+      type: object
+      required:
+        - id
+        - resident_id
+        - resident_name
+        - ha_entity_id
+        - device_label
+        - meter_kind
+        - attribution_pct_bps
+        - is_active
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string }
+        resident_id: { type: string }
+        resident_name: { type: string }
+        ha_entity_id: { type: string }
+        device_label: { type: string }
+        meter_kind:
+          $ref: "#/components/schemas/MeterKind"
+        unit_of_measurement: { type: ["string", "null"] }
+        attribution_pct_bps: { type: integer, minimum: 1, maximum: 10000 }
+        is_active: { type: boolean }
+        created_by_resident_id: { type: ["string", "null"] }
+        created_at:
+          $ref: "#/components/schemas/UtcDateTime"
+        updated_at:
+          $ref: "#/components/schemas/UtcDateTime"
+
+    ResidentPowerMeterListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ResidentPowerMeter"
+
+    ResidentPowerMeterCreate:
+      type: object
+      required: [ha_entity_id, device_label]
+      properties:
+        resident_id: { type: ["string", "null"] }
+        ha_entity_id: { type: string, minLength: 3, maxLength: 200 }
+        device_label: { type: string, minLength: 1, maxLength: 160 }
+        meter_kind:
+          $ref: "#/components/schemas/MeterKind"
+        unit_of_measurement: { type: ["string", "null"], maxLength: 32 }
+        attribution_pct_bps: { type: integer, minimum: 1, maximum: 10000, default: 10000 }
+
+    ResidentPowerMeterUpdate:
+      type: object
+      properties:
+        resident_id: { type: string }
+        device_label: { type: string, minLength: 1, maxLength: 160 }
+        meter_kind:
+          $ref: "#/components/schemas/MeterKind"
+        unit_of_measurement: { type: ["string", "null"], maxLength: 32 }
+        attribution_pct_bps: { type: integer, minimum: 1, maximum: 10000 }
+        is_active: { type: boolean }
+
+    ResidentPowerMeterDeleteResponse:
+      type: object
+      required: [deleted, id]
+      properties:
+        deleted: { type: boolean }
+        id: { type: string }
+
+    SubmeterBreakdownItem:
+      type: object
+      required:
+        - entity_id
+        - device_label
+        - resident_id
+        - resident_name
+        - meter_kind
+        - attribution_pct_bps
+        - wh
+        - coverage_pct
+        - max_gap_hours
+        - source
+      properties:
+        entity_id: { type: string }
+        device_label: { type: string }
+        resident_id: { type: string }
+        resident_name: { type: string }
+        meter_kind:
+          $ref: "#/components/schemas/MeterKind"
+        attribution_pct_bps: { type: integer, minimum: 1, maximum: 10000 }
+        wh: { type: integer, minimum: 0 }
+        coverage_pct: { type: ["number", "null"] }
+        max_gap_hours: { type: ["number", "null"] }
+        source: { type: string }
 
     ResidentPrivacySettings:
       type: object
@@ -7022,6 +7312,11 @@ components:
         late_fee_policy:
           $ref: "#/components/schemas/LateFeePolicy"
         use_submeter_kwh: { type: boolean, default: false }
+        submeter_wh_by_resident:
+          type: ["object", "null"]
+          additionalProperties:
+            type: integer
+            minimum: 0
         fixed_cents_by_resident:
           type: object
           additionalProperties:
@@ -7063,6 +7358,13 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BillShare"
+        flags:
+          type: array
+          items: { type: string }
+        submeter_breakdown:
+          type: array
+          items:
+            $ref: "#/components/schemas/SubmeterBreakdownItem"
 
     BillApproveRequest:
       type: object
@@ -7076,6 +7378,11 @@ components:
         late_fee_policy:
           $ref: "#/components/schemas/LateFeePolicy"
         use_submeter_kwh: { type: boolean, default: false }
+        submeter_wh_by_resident:
+          type: ["object", "null"]
+          additionalProperties:
+            type: integer
+            minimum: 0
         fixed_cents_by_resident:
           type: object
           additionalProperties:

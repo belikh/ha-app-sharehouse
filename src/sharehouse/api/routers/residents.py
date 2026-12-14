@@ -541,6 +541,15 @@ def offboard_resident(
             """,
             (identity.resident_id, now_iso, resident_id),
         )
+        conn.execute(
+            """
+            UPDATE resident_power_meters
+               SET is_active = 0,
+                   updated_at = ?
+             WHERE resident_id = ? AND is_active = 1;
+            """,
+            (now_iso, resident_id),
+        )
         if res["ha_user_id"]:
             auth_cache.invalidate(str(res["ha_user_id"]))
 

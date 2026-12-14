@@ -30,6 +30,7 @@ from sharehouse.api.deps import (
 from sharehouse.config import RuntimeOptions
 from sharehouse.contracts import ServiceRegistry
 from sharehouse.db.engine import begin_immediate
+from sharehouse.ha.submeter import resolve_bill_submeter_telemetry
 from sharehouse.ledger.service import LedgerError, LedgerService
 from sharehouse.ledger.splitting import (
     LateFeePolicy,
@@ -169,6 +170,7 @@ class SplitPreviewRequestDTO(BaseModel):
     vacancy_policy: VacancyPolicy
     late_fee_policy: LateFeePolicy = "shared_equal"
     use_submeter_kwh: bool = False
+    submeter_wh_by_resident: dict[str, NonNegativeStrictInt64] | None = None
     fixed_cents_by_resident: dict[str, NonNegativeStrictInt64] | None = None
     bps_by_resident: dict[str, BpsValue] | None = None
     line_item_assignments: list[LineItemAssignmentDTO] | None = None
@@ -188,6 +190,7 @@ class BillApproveRequestDTO(BaseModel):
     paid_by_resident_id: str | None = None
     late_fee_policy: LateFeePolicy = "shared_equal"
     use_submeter_kwh: bool = False
+    submeter_wh_by_resident: dict[str, NonNegativeStrictInt64] | None = None
     fixed_cents_by_resident: dict[str, NonNegativeStrictInt64] | None = None
     bps_by_resident: dict[str, BpsValue] | None = None
     line_item_assignments: list[LineItemAssignmentDTO] | None = None
@@ -1027,13 +1030,69 @@ async def ocr_remaining_bill_pages(
     return _load_bill_detail(conn, bill_id)
 
 
+async def _resolve_submeter_inputs(
+    conn: sqlite3.Connection,
+    registry: ServiceRegistry,
+    *,
+    bill_id: str,
+    split_strategy: SplitStrategy,
+    use_submeter_kwh: bool,
+    explicit_wh_by_resident: dict[str, int] | None,
+) -> tuple[dict[str, int] | None, float | None, float | None, list[dict[str, Any]]]:
+    needs_submeter = split_strategy == "ha_submeter_kwh" or (
+        split_strategy == "hybrid_supply_plus_usage" and use_submeter_kwh
+    )
+    if not needs_submeter:
+        return None, None, None, []
+    if explicit_wh_by_resident is not None:
+        return dict(explicit_wh_by_resident), None, None, []
+
+    bill_row = conn.execute(
+        "SELECT house_id, period_start, period_end FROM bills WHERE id = ?;",
+        (bill_id,),
+    ).fetchone()
+    if bill_row is None:
+        return None, None, None, []
+
+    core_client = registry.extra.get("core_client")
+    telemetry = await resolve_bill_submeter_telemetry(
+        conn,
+        core_client=core_client,
+        house_id=str(bill_row["house_id"]),
+        period_start=bill_row["period_start"],
+        period_end=bill_row["period_end"],
+    )
+    return (
+        dict(telemetry.wh_by_resident),
+        telemetry.coverage_pct,
+        telemetry.max_gap_hours,
+        [entry.to_dict() for entry in telemetry.breakdown],
+    )
+
+
 @router.post("/api/v1/bills/{bill_id}/split-preview")
-def preview_bill_split(
+async def preview_bill_split(
     bill_id: str,
     body: SplitPreviewRequestDTO,
     _identity: CallerIdentity = Depends(require_member_or_admin),
     conn: sqlite3.Connection = Depends(get_db_conn),
+    registry: ServiceRegistry = Depends(get_service_registry),
 ) -> dict[str, Any]:
+    (
+        submeter_wh,
+        submeter_coverage_pct,
+        submeter_max_gap_hours,
+        submeter_breakdown,
+    ) = await _resolve_submeter_inputs(
+        conn,
+        registry,
+        bill_id=bill_id,
+        split_strategy=body.split_strategy,
+        use_submeter_kwh=body.use_submeter_kwh,
+        explicit_wh_by_resident=(
+            dict(body.submeter_wh_by_resident) if body.submeter_wh_by_resident is not None else None
+        ),
+    )
     try:
         res = compute_bill_split(
             conn,
@@ -1051,6 +1110,9 @@ def preview_bill_split(
                 if body.line_item_assignments
                 else None
             ),
+            submeter_wh_by_resident=submeter_wh,
+            submeter_coverage_pct=submeter_coverage_pct,
+            submeter_max_gap_hours=submeter_max_gap_hours,
             fx_numerator=body.fx_numerator,
             fx_denominator=body.fx_denominator,
             fx_fee_cents=body.fx_fee_cents,
@@ -1082,11 +1144,13 @@ def preview_bill_split(
             }
             for idx, sh in enumerate(res.shares)
         ],
+        "flags": list(res.flags),
+        "submeter_breakdown": submeter_breakdown,
     }
 
 
 @router.post("/api/v1/bills/{bill_id}/approve")
-def approve_bill(
+async def approve_bill(
     bill_id: str,
     body: BillApproveRequestDTO,
     identity: CallerIdentity = Depends(require_member_or_admin),
@@ -1106,6 +1170,22 @@ def approve_bill(
     ).fetchone()
     if bill_row is None:
         raise ApiError(404, "bill_not_found", f"Bill {bill_id!r} not found")
+
+    (
+        submeter_wh,
+        submeter_coverage_pct,
+        submeter_max_gap_hours,
+        _submeter_breakdown,
+    ) = await _resolve_submeter_inputs(
+        conn,
+        registry,
+        bill_id=bill_id,
+        split_strategy=body.split_strategy,
+        use_submeter_kwh=body.use_submeter_kwh,
+        explicit_wh_by_resident=(
+            dict(body.submeter_wh_by_resident) if body.submeter_wh_by_resident is not None else None
+        ),
+    )
 
     ledger = _get_ledger_service(registry)
     actor_id = identity.ha_user_id or identity.resident_id
@@ -1152,6 +1232,9 @@ def approve_bill(
                     fx_denominator=body.fx_denominator,
                     fx_source=body.fx_source,
                     fx_fee_cents=body.fx_fee_cents,
+                    submeter_wh_by_resident=submeter_wh,
+                    submeter_coverage_pct=submeter_coverage_pct,
+                    submeter_max_gap_hours=submeter_max_gap_hours,
                 )
                 return _load_bill_detail(conn, bill_id)
 
@@ -1178,6 +1261,9 @@ def approve_bill(
             fx_denominator=body.fx_denominator,
             fx_source=body.fx_source,
             fx_fee_cents=body.fx_fee_cents,
+            submeter_wh_by_resident=submeter_wh,
+            submeter_coverage_pct=submeter_coverage_pct,
+            submeter_max_gap_hours=submeter_max_gap_hours,
             override_memo=body.override_memo,
         )
     except LedgerError as exc:

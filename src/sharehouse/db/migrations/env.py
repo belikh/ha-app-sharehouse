@@ -33,9 +33,11 @@ def run_migrations_online() -> None:
     with connectable.connect() as connection:
         is_sqlite = connection.dialect.name == "sqlite"
         if is_sqlite:
-            apply_sqlite_pragmas(connection.connection.dbapi_connection)
-            # Disable FKs strictly around batch table rebuilds, then validate PRAGMA foreign_key_check
-            connection.exec_driver_sql("PRAGMA foreign_keys = OFF;")
+            dbapi_conn = connection.connection.dbapi_connection
+            apply_sqlite_pragmas(dbapi_conn)
+            # Disable FKs strictly around batch table rebuilds without triggering SQLAlchemy autobegin
+            if dbapi_conn is not None:
+                dbapi_conn.execute("PRAGMA foreign_keys = OFF;")
 
         context.configure(
             connection=connection,
@@ -50,8 +52,11 @@ def run_migrations_online() -> None:
                 if fk_violations:
                     raise RuntimeError(f"Foreign key violations after migration: {fk_violations}")
 
-        if is_sqlite:
-            connection.exec_driver_sql("PRAGMA foreign_keys = ON;")
+        if connection.in_transaction():
+            connection.commit()
+
+        if is_sqlite and connection.connection.dbapi_connection is not None:
+            connection.connection.dbapi_connection.execute("PRAGMA foreign_keys = ON;")
 
 
 if context.is_offline_mode():

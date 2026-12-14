@@ -146,8 +146,49 @@ class DatabaseManager:
         finally:
             conn.close()
 
+    def _ensure_resident_power_meters_table(self, conn: sqlite3.Connection) -> None:
+        """Idempotently add resident_power_meters and leading indexes to upgraded SQLite DBs."""
+        with begin_immediate(conn):
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS resident_power_meters (
+                    id TEXT PRIMARY KEY,
+                    house_id TEXT NOT NULL DEFAULT 'default'
+                        REFERENCES house_settings(house_id) ON DELETE CASCADE,
+                    resident_id TEXT NOT NULL
+                        REFERENCES residents(id) ON DELETE CASCADE,
+                    ha_entity_id TEXT NOT NULL,
+                    device_label TEXT NOT NULL,
+                    meter_kind TEXT NOT NULL DEFAULT 'energy_kwh'
+                        CHECK (meter_kind IN ('energy_kwh', 'power_w')),
+                    unit_of_measurement TEXT,
+                    attribution_pct_bps INTEGER NOT NULL DEFAULT 10000
+                        CHECK (attribution_pct_bps BETWEEN 1 AND 10000),
+                    is_active INTEGER NOT NULL DEFAULT 1
+                        CHECK (is_active IN (0, 1)),
+                    created_by_resident_id TEXT
+                        REFERENCES residents(id) ON DELETE SET NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE (house_id, resident_id, ha_entity_id)
+                );
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_resident_power_meters_house_id "
+                "ON resident_power_meters(house_id);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_resident_power_meters_resident_id "
+                "ON resident_power_meters(resident_id);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_resident_power_meters_entity "
+                "ON resident_power_meters(house_id, ha_entity_id);"
+            )
+
     def bootstrap_schema(self) -> None:
-        """Create tables/triggers/CoA from bundled schema.sql if not yet initialized."""
+        """Create tables/triggers/CoA from bundled schema.sql if not yet initialised."""
         if not self.is_sqlite:
             return
         ddl = SCHEMA_SQL_PATH.read_text(encoding="utf-8")
@@ -158,6 +199,8 @@ class DatabaseManager:
             if row is None:
                 conn.executescript(ddl)
                 apply_sqlite_pragmas(conn)
+            else:
+                self._ensure_resident_power_meters_table(conn)
         path = self.sqlite_path
         if path is not None and path.exists():
             os.chmod(path, 0o600)
